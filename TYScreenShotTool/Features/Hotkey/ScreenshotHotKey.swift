@@ -149,4 +149,24 @@ struct ScreenshotHotKey: Equatable {
             modifiers: modifiers
         )
     }
+
+    /// 创建录制态候选快捷键
+    ///
+    /// 除 F1-F12 功能键外要求至少包含一个修饰键，避免纯字母/数字/方向键劫持全局输入。
+    static func makeRecordedCandidate(
+        keyCode: UInt32,
+        modifiers: UInt32
+    ) -> ScreenshotHotKey? {
+        guard KeyEquivalentNameMap.displayName(for: keyCode) != nil else {
+            return nil
+        }
+        guard modifiers != 0 || KeyEquivalentNameMap.isFunctionKey(keyCode) else {
+            return nil
+        }
+
+        return ScreenshotHotKey(
+            keyCode: keyCode,
+            modifiers: modifiers
+        )
+    }
 }

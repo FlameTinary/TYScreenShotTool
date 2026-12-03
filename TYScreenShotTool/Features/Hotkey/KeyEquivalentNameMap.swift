@@ -75,4 +75,15 @@ enum KeyEquivalentNameMap {
     static func displayName(for keyCode: UInt32) -> String? {
         supportedKeyNames[keyCode]
     }
+
+    /// 判断键码是否为功能键（F1-F12），功能键允许不带修饰键单独作为全局热键
+    static func isFunctionKey(_ keyCode: UInt32) -> Bool {
+        switch Int(keyCode) {
+        case kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6,
+             kVK_F7, kVK_F8, kVK_F9, kVK_F10, kVK_F11, kVK_F12:
+            return true
+        default:
+            return false
+        }
+    }
 }

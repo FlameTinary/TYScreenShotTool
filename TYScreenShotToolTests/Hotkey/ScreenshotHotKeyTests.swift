@@ -1,3 +1,4 @@
+import AppKit
 import Carbon
 import XCTest
 @testable import TShot
@@ -129,5 +130,130 @@ final class ScreenshotHotKeyTests: XCTestCase {
             let parsed = ScreenshotHotKey(storageValue: preset.storageValue)
             XCTAssertEqual(parsed, preset)
         }
+    }
+
+    // MARK: - Recorded Candidate Validation
+
+    func test_makeRecordedCandidate_acceptsModifierCombosAndFunctionKeys() {
+        let cmdShift3 = ScreenshotHotKey.makeRecordedCandidate(
+            keyCode: UInt32(kVK_ANSI_3),
+            modifiers: UInt32(cmdKey | shiftKey)
+        )
+        XCTAssertEqual(cmdShift3?.displayName, "⌘⇧3")
+
+        let cmdOptionA = ScreenshotHotKey.makeRecordedCandidate(
+            keyCode: UInt32(kVK_ANSI_A),
+            modifiers: UInt32(cmdKey | optionKey)
+        )
+        XCTAssertEqual(cmdOptionA?.displayName, "⌘⌥A")
+
+        let f5 = ScreenshotHotKey.makeRecordedCandidate(
+            keyCode: UInt32(kVK_F5),
+            modifiers: 0
+        )
+        XCTAssertEqual(f5?.displayName, "F5")
+    }
+
+    func test_makeRecordedCandidate_rejectsBareNonFunctionKey() {
+        XCTAssertNil(
+            ScreenshotHotKey.makeRecordedCandidate(
+                keyCode: UInt32(kVK_ANSI_A),
+                modifiers: 0
+            )
+        )
+        XCTAssertNil(
+            ScreenshotHotKey.makeRecordedCandidate(
+                keyCode: UInt32(kVK_ANSI_2),
+                modifiers: 0
+            )
+        )
+    }
+
+    // MARK: - HotKeyRecorderTextField
+
+    @MainActor
+    func test_recorderTextField_disablesSelectionAndRecordsCommandShortcut() throws {
+        let field = HotKeyRecorderTextField()
+        XCTAssertFalse(field.isEditable)
+        XCTAssertFalse(field.isSelectable)
+
+        var capturedCandidate: ScreenshotHotKey?
+        var commitCount = 0
+        var cancelCount = 0
+        field.onCandidateChanged = { capturedCandidate = $0 }
+        field.onCommit = { commitCount += 1 }
+        field.onCancel = { cancelCount += 1 }
+
+        field.isRecordingHotKey = true
+        XCTAssertEqual(field.stringValue, "")
+
+        let cmdShift3Event = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.command, .shift],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "3",
+                charactersIgnoringModifiers: "3",
+                isARepeat: false,
+                keyCode: UInt16(kVK_ANSI_3)
+            )
+        )
+        XCTAssertTrue(field.performKeyEquivalent(with: cmdShift3Event))
+        XCTAssertEqual(capturedCandidate, ScreenshotHotKey(keyCode: UInt32(kVK_ANSI_3), modifiers: UInt32(cmdKey | shiftKey)))
+        XCTAssertEqual(field.stringValue, "⌘⇧3")
+
+        let returnEvent = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\r",
+                charactersIgnoringModifiers: "\r",
+                isARepeat: false,
+                keyCode: UInt16(kVK_Return)
+            )
+        )
+        XCTAssertTrue(field.handleRecordedKeyEvent(returnEvent))
+        XCTAssertEqual(commitCount, 1)
+
+        let keypadEnterEvent = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\r",
+                charactersIgnoringModifiers: "\r",
+                isARepeat: false,
+                keyCode: UInt16(kVK_ANSI_KeypadEnter)
+            )
+        )
+        XCTAssertTrue(field.handleRecordedKeyEvent(keypadEnterEvent))
+        XCTAssertEqual(commitCount, 2)
+
+        let escapeEvent = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\u{1b}",
+                charactersIgnoringModifiers: "\u{1b}",
+                isARepeat: false,
+                keyCode: UInt16(kVK_Escape)
+            )
+        )
+        XCTAssertTrue(field.handleRecordedKeyEvent(escapeEvent))
+        XCTAssertEqual(cancelCount, 1)
     }
 }

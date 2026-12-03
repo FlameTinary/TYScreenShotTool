@@ -17,26 +17,45 @@ final class HotKeyRecorderTextField: NSTextField {
 
     private var currentModifiers: UInt32 = 0
     private var currentCandidate: ScreenshotHotKey?
-    private var outsideClickMonitor: Any?
+    nonisolated(unsafe) private var outsideClickMonitor: Any?
+    nonisolated(unsafe) private var keyEventMonitor: Any?
 
     var isRecordingHotKey = false {
         didSet {
+            if isRecordingHotKey && oldValue == false {
+                currentModifiers = 0
+                currentCandidate = nil
+                stringValue = ""
+            }
             updateAppearance()
             updateOutsideClickMonitor()
+            updateKeyEventMonitor()
         }
     }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        // 必须同时关闭 isEditable 与 isSelectable，防止点击时激活 field editor 抢走 firstResponder
         isEditable = false
+        isSelectable = false
         isBordered = false
         drawsBackground = true
         focusRingType = .none
+        alignment = .center
         font = .systemFont(ofSize: 13)
         wantsLayer = true
         layer?.cornerRadius = 6
         layer?.borderWidth = 1
         updateAppearance()
+    }
+
+    deinit {
+        if let outsideClickMonitor {
+            NSEvent.removeMonitor(outsideClickMonitor)
+        }
+        if let keyEventMonitor {
+            NSEvent.removeMonitor(keyEventMonitor)
+        }
     }
 
     @available(*, unavailable)
@@ -49,11 +68,18 @@ final class HotKeyRecorderTextField: NSTextField {
     }
 
     override func mouseDown(with event: NSEvent) {
+        // 不调用 super.mouseDown，避免 NSTextField 内部触发文本选择或丢失录制焦点
+        window?.makeFirstResponder(self)
         if isRecordingHotKey == false {
             onBeginRecording?()
         }
-        window?.makeFirstResponder(self)
-        super.mouseDown(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if isRecordingHotKey {
+            return handleRecordedKeyEvent(event)
+        }
+        return super.performKeyEquivalent(with: event)
     }
 
     override func keyDown(with event: NSEvent) {
@@ -61,21 +87,7 @@ final class HotKeyRecorderTextField: NSTextField {
             return
         }
 
-        if event.keyCode == UInt16(kVK_Return) {
-            onCommit?()
-            return
-        }
-
-        if event.keyCode == UInt16(kVK_Escape) {
-            onCancel?()
-            return
-        }
-
-        if let candidate = ScreenshotHotKey(event: event, modifiers: currentModifiers) {
-            currentCandidate = candidate
-            stringValue = candidate.displayName
-            onCandidateChanged?(candidate)
-        }
+        _ = handleRecordedKeyEvent(event)
     }
 
     override func flagsChanged(with event: NSEvent) {
@@ -83,11 +95,7 @@ final class HotKeyRecorderTextField: NSTextField {
             return
         }
 
-        currentModifiers = event.carbonModifiers
-        if currentCandidate == nil {
-            stringValue = event.modifierDisplayName
-            onCandidateChanged?(nil)
-        }
+        handleRecordedFlagsChanged(event)
     }
 
     override func resignFirstResponder() -> Bool {
@@ -96,6 +104,47 @@ final class HotKeyRecorderTextField: NSTextField {
             onCancel?()
         }
         return resigned
+    }
+
+    @discardableResult
+    func handleRecordedKeyEvent(_ event: NSEvent) -> Bool {
+        guard isRecordingHotKey else {
+            return false
+        }
+
+        if event.keyCode == UInt16(kVK_Return) || event.keyCode == UInt16(kVK_ANSI_KeypadEnter) {
+            onCommit?()
+            return true
+        }
+
+        if event.keyCode == UInt16(kVK_Escape) {
+            onCancel?()
+            return true
+        }
+
+        // 直接从按键事件读取修饰键，避免 flagsChanged 与事件顺序不一致
+        let modifiers = event.carbonModifiers
+        if let candidate = ScreenshotHotKey.makeRecordedCandidate(
+            keyCode: UInt32(event.keyCode),
+            modifiers: modifiers
+        ) {
+            currentCandidate = candidate
+            stringValue = candidate.displayName
+            onCandidateChanged?(candidate)
+        }
+        return true
+    }
+
+    func handleRecordedFlagsChanged(_ event: NSEvent) {
+        guard isRecordingHotKey else {
+            return
+        }
+
+        currentModifiers = event.carbonModifiers
+        if currentCandidate == nil {
+            stringValue = event.modifierSymbolsDisplayName
+            onCandidateChanged?(nil)
+        }
     }
 
     func resetRecordingState(displayedValue: String) {
@@ -138,6 +187,38 @@ final class HotKeyRecorderTextField: NSTextField {
             self.outsideClickMonitor = nil
         }
     }
+
+    private func updateKeyEventMonitor() {
+        if isRecordingHotKey, keyEventMonitor == nil {
+            // 在窗口菜单栏快捷键分发之前拦截按键事件，保证 ⌘/⌘⇧/⌘⌥ 等组合键都能被正常录制
+            keyEventMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.keyDown, .flagsChanged]
+            ) { [weak self] event in
+                guard let self, self.isRecordingHotKey else {
+                    return event
+                }
+                guard let window = self.window, window.isKeyWindow else {
+                    return event
+                }
+                if let eventWindow = event.window, eventWindow !== window {
+                    return event
+                }
+
+                switch event.type {
+                case .keyDown:
+                    return self.handleRecordedKeyEvent(event) ? nil : event
+                case .flagsChanged:
+                    self.handleRecordedFlagsChanged(event)
+                    return event
+                default:
+                    return event
+                }
+            }
+        } else if isRecordingHotKey == false, let keyEventMonitor {
+            NSEvent.removeMonitor(keyEventMonitor)
+            self.keyEventMonitor = nil
+        }
+    }
 }
 
 // MARK: - Private Helpers
@@ -152,24 +233,12 @@ private extension NSEvent {
         return value
     }
 
-    var modifierDisplayName: String {
+    var modifierSymbolsDisplayName: String {
         var parts: [String] = []
-        if modifierFlags.contains(.command) { parts.append("Command") }
-        if modifierFlags.contains(.shift) { parts.append("Shift") }
-        if modifierFlags.contains(.option) { parts.append("Option") }
-        if modifierFlags.contains(.control) { parts.append("Control") }
-        return parts.joined(separator: " + ")
-    }
-}
-
-private extension ScreenshotHotKey {
-    init?(event: NSEvent, modifiers: UInt32) {
-        guard let candidate = ScreenshotHotKey.makeCandidate(
-            keyCode: UInt32(event.keyCode),
-            modifiers: modifiers
-        ) else {
-            return nil
-        }
-        self = candidate
+        if modifierFlags.contains(.command) { parts.append("⌘") }
+        if modifierFlags.contains(.shift) { parts.append("⇧") }
+        if modifierFlags.contains(.option) { parts.append("⌥") }
+        if modifierFlags.contains(.control) { parts.append("⌃") }
+        return parts.joined()
     }
 }

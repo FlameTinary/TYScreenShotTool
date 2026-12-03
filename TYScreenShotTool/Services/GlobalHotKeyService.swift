@@ -62,7 +62,7 @@ final class GlobalHotKeyService {
     @discardableResult
     func updateHotKey(_ newHotKey: ScreenshotHotKey) -> Bool {
         guard newHotKey != hotKey else {
-            return true
+            return resume()
         }
 
         guard installEventHandlerIfNeeded() else {
@@ -83,6 +83,23 @@ final class GlobalHotKeyService {
         print("HotKey Update Success")
         print("value: \(newHotKey.displayName)")
         return true
+    }
+
+    /// 暂停全局快捷键监听（录制新热键期间调用，避免触发原热键截屏）
+    func suspend() {
+        unregisterCurrentHotKey()
+    }
+
+    /// 恢复当前快捷键监听
+    @discardableResult
+    func resume() -> Bool {
+        guard installEventHandlerIfNeeded() else {
+            return false
+        }
+        guard hotKeyRef == nil else {
+            return true
+        }
+        return registerCurrentHotKey()
     }
 
     private func installEventHandlerIfNeeded() -> Bool {

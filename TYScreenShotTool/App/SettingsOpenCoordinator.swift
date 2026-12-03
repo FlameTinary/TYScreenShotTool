@@ -39,6 +39,10 @@ final class SettingsOpenCoordinator {
             settingsWindowController?.window?.title = AppLocalization.text("window.settings.title")
         }
 
+        if settingsViewController.isViewLoaded {
+            settingsViewController.reloadValues()
+        }
+
         if let window = settingsWindowController?.window {
             AppThemeCoordinator.shared.applyCurrentAppearance(to: window)
         }

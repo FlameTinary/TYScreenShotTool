@@ -44,6 +44,13 @@ final class SettingsViewController: NSViewController {
         bindActions()
         reloadValues()
     }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        if hotKeyField.isRecordingHotKey {
+            cancelHotKeyRecording()
+        }
+    }
 }
 
 // MARK: - Layout
@@ -493,18 +500,22 @@ private extension SettingsViewController {
         ) ?? .screenshot
         previousHotKey = current
         pendingHotKey = nil
+        hotKeyErrorLabel.stringValue = ""
+        // 录制期间暂停当前全局热键，避免按下原热键时直接触发全屏截屏
+        globalHotKeyService.suspend()
         hotKeyField.isRecordingHotKey = true
     }
 
     func commitHotKey() {
         guard let pendingHotKey else {
-            cancelHotKeyRecording()
+            hotKeyErrorLabel.stringValue = AppLocalization.text("settings.hotkey.error.no_primary_key")
             return
         }
 
         if globalHotKeyService.updateHotKey(pendingHotKey) {
             UserDefaults.standard.set(pendingHotKey.storageValue, forKey: AppSettings.screenshotHotKeyKey)
             hotKeyField.resetRecordingState(displayedValue: pendingHotKey.displayName)
+            self.pendingHotKey = nil
             hotKeyErrorLabel.stringValue = ""
         } else {
             hotKeyErrorLabel.stringValue = AppLocalization.text("settings.hotkey.error.registration_failed")
@@ -514,6 +525,7 @@ private extension SettingsViewController {
 
     func cancelHotKeyRecording() {
         let fallback = previousHotKey ?? .screenshot
+        _ = globalHotKeyService.resume()
         hotKeyField.resetRecordingState(displayedValue: fallback.displayName)
         pendingHotKey = nil
     }
