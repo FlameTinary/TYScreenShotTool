@@ -5,6 +5,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var globalHotKeyService: GlobalHotKeyService?
     private var settingsOpenCoordinator: SettingsOpenCoordinator?
     private var menuBarController: MenuBarController?
+    private var storefrontUpdatesTask: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ aNotification: Notification) {
         AppThemeCoordinator.shared.applyCurrentAppearance()
@@ -16,8 +17,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 #endif
+        let regionPolicyProvider = AppRegionPolicyProvider()
+        storefrontUpdatesTask = regionPolicyProvider.observeStorefrontUpdates { policy in
+            guard AIAvailabilityService(regionPolicy: policy).isSubscriptionAllowed else {
+                return
+            }
+            AIProSubscriptionService.shared.startTransactionListener()
+            if AIProSessionManager.shared.isSignedIn {
+                Task {
+                    _ = await AIProSubscriptionService.shared.refreshStatus()
+                }
+            }
+        }
         Task {
-            let regionPolicyProvider = AppRegionPolicyProvider()
             await regionPolicyProvider.refreshStorefrontCache()
             guard AIAvailabilityService(regionPolicy: regionPolicyProvider.currentPolicy()).isSubscriptionAllowed else {
                 return

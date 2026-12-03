@@ -70,22 +70,22 @@ enum AIAnalysisMode {
         }
     }
 
-    /// Feature 53.9：传递给后端的 prompt，用于 AI 分析时说明请求意图
+    /// Feature 53.9：传递给后端的 prompt，根据当前 App 语言生成对应语言提示词
     var backendPrompt: String? {
         switch self {
         case .developerError:
-            return "分析这个截图中出现的开发报错信息，给出原因和解决建议。"
+            return AppText.aiBackendPromptDeveloperError
         case .summary:
-            return "总结这个截图中的主要内容，提取关键要点。"
+            return AppText.aiBackendPromptSummary
         case .translation(let language):
             switch language {
             case .simplifiedChinese:
-                return "将截图中的文字翻译成简体中文。"
+                return "Translate all visible text into Simplified Chinese. Output only the clean translation without extra commentary."
             case .english:
-                return "将截图中的文字翻译成英文。"
+                return "Translate all visible text into natural English. Output only the clean translation without extra commentary."
             }
         case .interfaceStructure:
-            return "分析这个截图的界面结构，描述其中的组件、布局和交互方式。"
+            return AppText.aiBackendPromptInterfaceStructure
         }
     }
 

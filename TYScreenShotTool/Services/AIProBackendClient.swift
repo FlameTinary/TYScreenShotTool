@@ -1,4 +1,8 @@
+import AppKit
+import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 // MARK: - Response Models
 
@@ -118,30 +122,118 @@ enum AIProBackendError: LocalizedError {
     /// JSON 响应解析失败
     case decodeFailed(String)
 
-    /// 用户可读的错误描述
+    /// 用户可读的错误描述（随 App 语言本地化）
     var errorDescription: String? {
         switch self {
         case .authRequired:
-            return "请先登录"
+            return AppText.aiProErrorAuthRequired
         case .subscriptionRequired:
-            return "需要有效订阅才能使用 AI 功能"
+            return AppText.aiProErrorSubscriptionRequired
         case .regionUnavailable:
-            return "当前区域不可用"
+            return AppText.aiProErrorRegionUnavailable
         case .quotaExceeded:
-            return "本月或今日额度已用尽"
+            return AppText.aiProErrorQuotaExceeded
         case .duplicateRequest:
-            return "此请求已处理过"
+            return AppText.aiProErrorDuplicateRequest
         case .imageTooLarge:
-            return "图片大小超过限制"
+            return AppText.aiProErrorImageTooLarge
         case .providerInputUnsupported:
-            return "当前 AI 模型不支持此输入类型"
+            return AppText.aiProErrorProviderInputUnsupported
         case .providerFailed:
-            return "AI 服务暂时不可用，请稍后重试"
+            return AppText.aiProErrorProviderFailed
         case .serverError(let message):
-            return "服务端错误：\(message)"
+            return AppText.aiProErrorServer(message)
         case .decodeFailed(let message):
-            return "响应解析失败：\(message)"
+            return AppText.aiProErrorDecode(message)
         }
+    }
+}
+
+/// 后端通用成功响应
+private struct OKResponse: Decodable {
+    let ok: Bool
+}
+
+/// AI Pro 截图上传压缩与编码工具
+///
+/// 在上传到 `/v1/ai/analyze-screenshot` 前，将截图等比缩放到最大边长不超过 1600px，
+/// 并确保编码体积不超过后端 2MB（2,097,152 字节）上限，避免长图或高分屏截图触发 413 错误。
+enum AIProImageEncoder {
+    static let maxLongestEdge: CGFloat = 1600
+    static let maxPayloadBytes: Int = 2_097_152
+
+    /// 将 CGImage 编码为适合后端传输的 base64 或 data URL 字符串
+    static func encodeForUpload(_ image: CGImage) throws -> String {
+        let resized = resizeIfNeeded(image, maxLongestEdge: maxLongestEdge)
+
+        if let pngData = encodeImageData(resized, utType: UTType.png.identifier as CFString, quality: nil),
+           pngData.count <= maxPayloadBytes {
+            return pngData.base64EncodedString()
+        }
+
+        // PNG 体积超限时降级为渐进质量 JPEG（后端 OpenAIResponsesProvider 支持 data:image/jpeg;base64,...）
+        for quality in [0.85, 0.70, 0.50] {
+            if let jpegData = encodeImageData(resized, utType: UTType.jpeg.identifier as CFString, quality: quality),
+               jpegData.count <= maxPayloadBytes {
+                return "data:image/jpeg;base64,\(jpegData.base64EncodedString())"
+            }
+        }
+
+        throw AIProBackendError.imageTooLarge
+    }
+
+    static func resizeIfNeeded(_ image: CGImage, maxLongestEdge: CGFloat) -> CGImage {
+        let width = CGFloat(image.width)
+        let height = CGFloat(image.height)
+        let longestEdge = max(width, height)
+        guard longestEdge > maxLongestEdge, longestEdge > 0 else {
+            return image
+        }
+
+        let scale = maxLongestEdge / longestEdge
+        let targetWidth = max(1, Int(floor(width * scale)))
+        let targetHeight = max(1, Int(floor(height * scale)))
+
+        let colorSpace = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: nil,
+            width: targetWidth,
+            height: targetHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return image
+        }
+
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
+        return context.makeImage() ?? image
+    }
+
+    private static func encodeImageData(
+        _ image: CGImage,
+        utType: CFString,
+        quality: Double?
+    ) -> Data? {
+        let mutableData = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(mutableData, utType, 1, nil) else {
+            return nil
+        }
+
+        let properties: CFDictionary?
+        if let quality {
+            properties = [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
+        } else {
+            properties = nil
+        }
+
+        CGImageDestinationAddImage(destination, image, properties)
+        guard CGImageDestinationFinalize(destination) else {
+            return nil
+        }
+        return mutableData as Data
     }
 }
 
@@ -249,6 +341,18 @@ final class AIProBackendClient {
         // 登录接口不需要认证
         let data = try await performRequest(path: "/v1/auth/apple", body: body, requiresAuth: false)
         return try decodeResponse(data)
+    }
+
+    /// 退出登录并通知后端撤销当前 Bearer Token 会话
+    func logout() async throws {
+        let data = try await performRequest(path: "/v1/auth/logout", method: "POST")
+        let _: OKResponse = try decodeResponse(data)
+    }
+
+    /// 永久删除当前用户账号及后端所有关联数据
+    func deleteAccount() async throws {
+        let data = try await performRequest(path: "/v1/account", method: "DELETE")
+        let _: OKResponse = try decodeResponse(data)
     }
 
     // MARK: - Subscription
@@ -399,10 +503,11 @@ final class AIProBackendClient {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
 
-        // 日志：发送请求前
+        // 日志：发送请求前（仅打印键名，避免泄露敏感 token 或巨大 base64 载荷）
         TYLogger.info("Sending \(method) request to: \(url.absoluteString)", tag: "AI Pro Backend")
         if let body {
-            TYLogger.debug("Request body: \(body)", tag: "AI Pro Backend")
+            let keysSummary = body.keys.sorted().joined(separator: ", ")
+            TYLogger.debug("Request body keys: [\(keysSummary)]", tag: "AI Pro Backend")
         }
 
         let (data, response): (Data, URLResponse)

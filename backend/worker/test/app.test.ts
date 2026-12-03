@@ -6,7 +6,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const appleAuthMocks = vi.hoisted(() => {
-  const storeKitPayload = () => ({
+  const storeKitPayload = (): {
+    transactionId: string;
+    originalTransactionId: string;
+    productId: string;
+    bundleId: string;
+    environment: "Sandbox";
+    expiresDate: number;
+    revocationDate?: number | undefined;
+    purchaseDate: number;
+    signedDate: number;
+    appAccountToken: string | undefined;
+  } => ({
     transactionId: "test-txn-001",
     originalTransactionId: "test-original-txn-001",
     productId: "tshot.pro.monthly",
@@ -23,10 +34,10 @@ const appleAuthMocks = vi.hoisted(() => {
     verifyStoreKitTransactionJWT: vi.fn(() => Promise.resolve(storeKitPayload())),
     verifyAppStoreNotificationJWT: vi.fn(() => Promise.resolve({
       notificationType: "DID_RENEW",
-      subtype: undefined,
+      subtype: undefined as string | undefined,
       bundleId: "com.tshot.app",
       environment: "Sandbox" as const,
-      signedTransactionInfo: "mock-transaction-jwt",
+      signedTransactionInfo: "mock-transaction-jwt" as string | undefined,
       notificationUUID: "test-uuid-001",
       signedDate: Date.now()
     })),
@@ -105,9 +116,18 @@ function repository(profile: UserProfile | null, options: {
   subscriptionWrites?: Array<{ userId: string; transaction: SubscriptionTransactionInput }>;
   /** 模拟订阅写入失败 */
   subscriptionWriteError?: Error;
+  /** 收集撤销会话 token */
+  revokedTokens?: string[];
+  /** 收集删除账号 userId */
+  deletedUserIds?: string[];
+  /** 模拟 getSubscriptionStatus 的 expiresAt */
+  subscriptionExpiresAt?: string | null;
 } = {}): BackendRepository {
   return {
-    async findUserByBearerToken() {
+    async findUserByBearerToken(token: string) {
+      if (options.revokedTokens?.includes(token)) {
+        return null;
+      }
       return profile;
     },
     async findUsageRecordByRequestId(_userId: string, requestId: string) {
@@ -132,7 +152,8 @@ function repository(profile: UserProfile | null, options: {
       return {
         userId,
         status: profile?.subscriptionStatus ?? "inactive",
-        productId: "tshot.pro.monthly"
+        productId: "tshot.pro.monthly",
+        expiresAt: options.subscriptionExpiresAt ?? null
       };
     },
     async recordUsage(record: UsageRecordInput) {
@@ -158,6 +179,12 @@ function repository(profile: UserProfile | null, options: {
     },
     async createSession(_userId: string) {
       return options.createdToken ?? "mock-session-token-001";
+    },
+    async revokeSession(token: string) {
+      options.revokedTokens?.push(token);
+    },
+    async deleteAccount(userId: string) {
+      options.deletedUserIds?.push(userId);
     },
     async createOrUpdateSubscription(userId: string, transaction: SubscriptionTransactionInput) {
       if (options.subscriptionWriteError) {
@@ -1161,5 +1188,250 @@ describe("TShot AI backend app", () => {
     await expect(json(response)).resolves.toMatchObject({
       error: "invalid_request"
     });
+  });
+
+  it("allows overseas storefronts outside CHN when ALLOWED_STOREFRONTS is wildcard *", async () => {
+    const app = createApp(repository(user({ storefront: "SGP", subscriptionStatus: "active" })));
+
+    const response = await app.fetch(
+      new Request("https://api.example.com/v1/subscriptions/status", {
+        headers: { Authorization: "Bearer test-token" }
+      }),
+      { ...defaultEnv, ALLOWED_STOREFRONTS: "*" }
+    );
+
+    expect(response.status).toBe(200);
+    await expect(json(response)).resolves.toMatchObject({
+      status: "active"
+    });
+  });
+
+  it("still rejects CHN and null storefronts when ALLOWED_STOREFRONTS is wildcard *", async () => {
+    const chnApp = createApp(repository(user({ storefront: "CHN", subscriptionStatus: "active" })));
+    const chnResponse = await chnApp.fetch(
+      new Request("https://api.example.com/v1/subscriptions/status", {
+        headers: { Authorization: "Bearer test-token" }
+      }),
+      { ...defaultEnv, ALLOWED_STOREFRONTS: "*" }
+    );
+    expect(chnResponse.status).toBe(403);
+
+    const nullApp = createApp(repository(user({ storefront: null, subscriptionStatus: "active" })));
+    const nullResponse = await nullApp.fetch(
+      new Request("https://api.example.com/v1/subscriptions/status", {
+        headers: { Authorization: "Bearer test-token" }
+      }),
+      { ...defaultEnv, ALLOWED_STOREFRONTS: "*" }
+    );
+    expect(nullResponse.status).toBe(403);
+  });
+
+  it("rejects Apple Sign In from China mainland storefront", async () => {
+    const authInputs: Array<{ appleUserId: string; email?: string; storefront?: string }> = [];
+    const app = createApp(repository(null, { authInputs }));
+
+    const response = await app.fetch(
+      new Request("https://api.example.com/v1/auth/apple", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identity_token: "header.payload.signature", storefront: "CHN" })
+      }),
+      defaultEnv
+    );
+
+    expect(response.status).toBe(403);
+    await expect(json(response)).resolves.toMatchObject({ error: "region_unavailable" });
+    expect(authInputs).toHaveLength(0);
+  });
+
+  it("revokes bearer token on logout", async () => {
+    const revokedTokens: string[] = [];
+    const app = createApp(repository(user({ storefront: "USA" }), { revokedTokens }));
+
+    const logoutResponse = await app.fetch(
+      new Request("https://api.example.com/v1/auth/logout", {
+        method: "POST",
+        headers: { Authorization: "Bearer session-token-1" }
+      }),
+      defaultEnv
+    );
+    expect(logoutResponse.status).toBe(200);
+    expect(revokedTokens).toEqual(["session-token-1"]);
+
+    const followUp = await app.fetch(
+      new Request("https://api.example.com/v1/subscriptions/status", {
+        headers: { Authorization: "Bearer session-token-1" }
+      }),
+      defaultEnv
+    );
+    expect(followUp.status).toBe(401);
+  });
+
+  it("deletes authenticated user account", async () => {
+    const deletedUserIds: string[] = [];
+    const app = createApp(repository(user({ id: "user_delete_1" }), { deletedUserIds }));
+
+    const response = await app.fetch(
+      new Request("https://api.example.com/v1/account", {
+        method: "DELETE",
+        headers: { Authorization: "Bearer session-token-1" }
+      }),
+      defaultEnv
+    );
+
+    expect(response.status).toBe(200);
+    await expect(json(response)).resolves.toMatchObject({ ok: true });
+    expect(deletedUserIds).toEqual(["user_delete_1"]);
+  });
+
+  it("rejects subscription verification from China mainland storefront", async () => {
+    const subscriptionWrites: Array<{ userId: string; transaction: SubscriptionTransactionInput }> = [];
+    const app = createApp(repository(user({ storefront: "CHN" }), { subscriptionWrites }));
+
+    const response = await app.fetch(
+      new Request("https://api.example.com/v1/subscriptions/verify", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer test-token",
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ signed_transaction: "valid.storekit.jwt" })
+      }),
+      defaultEnv
+    );
+
+    expect(response.status).toBe(403);
+    expect(subscriptionWrites).toHaveLength(0);
+  });
+
+  it("persists revoked transaction as refunded during verification", async () => {
+    appleAuthMocks.verifyStoreKitTransactionJWT.mockResolvedValueOnce({
+      transactionId: "revoked-txn-001",
+      originalTransactionId: "revoked-orig-001",
+      productId: "tshot.pro.monthly",
+      bundleId: "com.tshot.app",
+      environment: "Sandbox",
+      expiresDate: Date.now() + 86_400_000,
+      revocationDate: Date.now() - 1_000,
+      purchaseDate: Date.now() - 10_000,
+      signedDate: Date.now(),
+      appAccountToken: "user_1"
+    });
+    const subscriptionWrites: Array<{ userId: string; transaction: SubscriptionTransactionInput }> = [];
+    const app = createApp(repository(user({ id: "user_1", storefront: "USA" }), { subscriptionWrites }));
+
+    const response = await app.fetch(
+      new Request("https://api.example.com/v1/subscriptions/verify", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer test-token",
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ signed_transaction: "revoked.storekit.jwt" })
+      }),
+      defaultEnv
+    );
+
+    expect(response.status).toBe(200);
+    await expect(json(response)).resolves.toMatchObject({ status: "refunded" });
+    expect(subscriptionWrites[0]?.transaction.status).toBe("refunded");
+  });
+
+  it("reports expired subscription status when expires_at is in the past", async () => {
+    const app = createApp(
+      repository(user({ storefront: "USA", subscriptionStatus: "active" }), {
+        subscriptionExpiresAt: new Date(Date.now() - 60_000).toISOString()
+      })
+    );
+
+    const response = await app.fetch(
+      new Request("https://api.example.com/v1/subscriptions/status", {
+        headers: { Authorization: "Bearer test-token" }
+      }),
+      defaultEnv
+    );
+
+    expect(response.status).toBe(200);
+    await expect(json(response)).resolves.toMatchObject({ status: "expired" });
+  });
+
+  it("handles Apple notification TEST, GRACE_PERIOD_EXPIRED, DID_FAIL_TO_RENEW and unknown types accurately", async () => {
+    const subscriptionWrites: Array<{ userId: string; transaction: SubscriptionTransactionInput }> = [];
+    const app = createApp(repository(user(), { subscriptionWrites }));
+
+    appleAuthMocks.verifyAppStoreNotificationJWT.mockResolvedValueOnce({
+      notificationType: "TEST",
+      subtype: undefined,
+      bundleId: "com.tshot.app",
+      environment: "Sandbox",
+      signedTransactionInfo: undefined,
+      notificationUUID: "test-uuid-test",
+      signedDate: Date.now()
+    });
+    const testRes = await app.fetch(
+      new Request("https://api.example.com/v1/apple/notifications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ signedPayload: "test.notification.jwt" })
+      }),
+      defaultEnv
+    );
+    expect(testRes.status).toBe(200);
+
+    appleAuthMocks.verifyAppStoreNotificationJWT.mockResolvedValueOnce({
+      notificationType: "GRACE_PERIOD_EXPIRED",
+      subtype: undefined,
+      bundleId: "com.tshot.app",
+      environment: "Sandbox",
+      signedTransactionInfo: "mock-txn-jwt",
+      notificationUUID: "test-uuid-gpe",
+      signedDate: Date.now()
+    });
+    await app.fetch(
+      new Request("https://api.example.com/v1/apple/notifications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ signedPayload: "gpe.notification.jwt" })
+      }),
+      defaultEnv
+    );
+
+    appleAuthMocks.verifyAppStoreNotificationJWT.mockResolvedValueOnce({
+      notificationType: "DID_FAIL_TO_RENEW",
+      subtype: "GRACE_PERIOD",
+      bundleId: "com.tshot.app",
+      environment: "Sandbox",
+      signedTransactionInfo: "mock-txn-jwt",
+      notificationUUID: "test-uuid-gp",
+      signedDate: Date.now()
+    });
+    await app.fetch(
+      new Request("https://api.example.com/v1/apple/notifications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ signedPayload: "gp.notification.jwt" })
+      }),
+      defaultEnv
+    );
+
+    appleAuthMocks.verifyAppStoreNotificationJWT.mockResolvedValueOnce({
+      notificationType: "CONSUMPTION_REQUEST",
+      subtype: undefined,
+      bundleId: "com.tshot.app",
+      environment: "Sandbox",
+      signedTransactionInfo: "mock-txn-jwt",
+      notificationUUID: "test-uuid-unknown",
+      signedDate: Date.now()
+    });
+    await app.fetch(
+      new Request("https://api.example.com/v1/apple/notifications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ signedPayload: "unknown.notification.jwt" })
+      }),
+      defaultEnv
+    );
+
+    expect(subscriptionWrites.map((w) => w.transaction.status)).toEqual(["expired", "grace_period"]);
   });
 });

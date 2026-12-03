@@ -1001,17 +1001,30 @@ final class CaptureSessionService {
         let backendClient = AIProBackendClient()
         let requestID = UUID().uuidString
 
-        let mutableData = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(
-            mutableData,
-            "public.png" as CFString,
-            1,
-            nil
-        ) else {
+        let imageBase64: String
+        do {
+            imageBase64 = try AIProImageEncoder.encodeForUpload(image)
+        } catch let error as AIProBackendError {
+            guard isAIAnalysisInProgress else { return }
+            toastService.showToast(message: error.localizedDescription)
+            aiAnalysisPreviewWindowService.presentError(
+                title: AppText.aiResultError,
+                message: error.localizedDescription,
+                selectionRect: selectionRect,
+                onRetry: { [weak self] in
+                    self?.retryAIAnalysis()
+                },
+                onClose: { [weak self] in
+                    self?.aiAnalysisPreviewWindowService.dismiss()
+                }
+            )
+            return
+        } catch {
+            guard isAIAnalysisInProgress else { return }
             toastService.showToast(message: AppText.aiFailedToast)
             aiAnalysisPreviewWindowService.presentError(
                 title: AppText.aiResultError,
-                message: AppText.aiFailedToast,
+                message: error.localizedDescription,
                 selectionRect: selectionRect,
                 onRetry: { [weak self] in
                     self?.retryAIAnalysis()
@@ -1022,23 +1035,6 @@ final class CaptureSessionService {
             )
             return
         }
-        CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination) else {
-            toastService.showToast(message: AppText.aiFailedToast)
-            aiAnalysisPreviewWindowService.presentError(
-                title: AppText.aiResultError,
-                message: AppText.aiFailedToast,
-                selectionRect: selectionRect,
-                onRetry: { [weak self] in
-                    self?.retryAIAnalysis()
-                },
-                onClose: { [weak self] in
-                    self?.aiAnalysisPreviewWindowService.dismiss()
-                }
-            )
-            return
-        }
-        let imageBase64 = (mutableData as Data).base64EncodedString()
 
         do {
             let response = try await backendClient.analyzeScreenshot(
@@ -1046,6 +1042,7 @@ final class CaptureSessionService {
                 imageBase64: imageBase64,
                 prompt: mode.backendPrompt
             )
+            guard isAIAnalysisInProgress else { return }
 
             let result = AIAnalysisResult(
                 mode: mode,
@@ -1080,37 +1077,23 @@ final class CaptureSessionService {
             )
 
         } catch let error as AIProBackendError {
-            switch error {
-            case .authRequired, .subscriptionRequired:
-                TYLogger.warn("Backend rejected: \(error.localizedDescription)", tag: "AI Pro Backend")
-                toastService.showToast(message: error.localizedDescription)
-                aiAnalysisPreviewWindowService.presentError(
-                    title: AppText.aiResultError,
-                    message: error.localizedDescription,
-                    selectionRect: selectionRect,
-                    onRetry: { [weak self] in
-                        self?.retryAIAnalysis()
-                    },
-                    onClose: { [weak self] in
-                        self?.aiAnalysisPreviewWindowService.dismiss()
-                    }
-                )
-            default:
-                TYLogger.error("Backend error: \(error.localizedDescription)", tag: "AI Pro Backend")
-                toastService.showToast(message: error.localizedDescription)
-                aiAnalysisPreviewWindowService.presentError(
-                    title: AppText.aiResultError,
-                    message: error.localizedDescription,
-                    selectionRect: selectionRect,
-                    onRetry: { [weak self] in
-                        self?.retryAIAnalysis()
-                    },
-                    onClose: { [weak self] in
-                        self?.aiAnalysisPreviewWindowService.dismiss()
-                    }
-                )
-            }
+            guard isAIAnalysisInProgress else { return }
+            syncStateAfterBackendError(error)
+            TYLogger.error("Backend error: \(error.localizedDescription)", tag: "AI Pro Backend")
+            toastService.showToast(message: error.localizedDescription)
+            aiAnalysisPreviewWindowService.presentError(
+                title: AppText.aiResultError,
+                message: error.localizedDescription,
+                selectionRect: selectionRect,
+                onRetry: { [weak self] in
+                    self?.retryAIAnalysis()
+                },
+                onClose: { [weak self] in
+                    self?.aiAnalysisPreviewWindowService.dismiss()
+                }
+            )
         } catch {
+            guard isAIAnalysisInProgress else { return }
             TYLogger.error("Unexpected error: \(error.localizedDescription)", tag: "AI Pro Backend")
             toastService.showToast(message: AppText.aiFailedToast)
             aiAnalysisPreviewWindowService.presentError(
@@ -1124,6 +1107,24 @@ final class CaptureSessionService {
                     self?.aiAnalysisPreviewWindowService.dismiss()
                 }
             )
+        }
+    }
+
+    /// 根据后端错误同步清理本地登录态与订阅缓存，避免失效凭据导致死循环
+    @MainActor
+    private func syncStateAfterBackendError(_ error: AIProBackendError) {
+        switch error {
+        case .authRequired:
+            AIProSessionManager.shared.signOut()
+            AIProSubscriptionService.shared.clearCachedStatus()
+        case .subscriptionRequired:
+            Task {
+                _ = await AIProSubscriptionService.shared.refreshStatus()
+            }
+        case .regionUnavailable:
+            AIProSubscriptionService.shared.clearCachedStatus()
+        default:
+            break
         }
     }
 
@@ -1260,36 +1261,20 @@ final class CaptureSessionService {
             await MainActor.run { [weak self] in
                 guard let self, self.isAIAnalysisInProgress else { return }
 
-                switch error {
-                case .authRequired, .subscriptionRequired:
-                    TYLogger.warn("Backend rejected: \(error.localizedDescription)", tag: "AI Pro Backend")
-                    self.toastService.showToast(message: error.localizedDescription)
-                    self.aiAnalysisPreviewWindowService.presentError(
-                        title: AppText.aiResultError,
-                        message: error.localizedDescription,
-                        selectionRect: selectionRect,
-                        onRetry: { [weak self] in
-                            self?.retryAIAnalysis()
-                        },
-                        onClose: { [weak self] in
-                            self?.aiAnalysisPreviewWindowService.dismiss()
-                        }
-                    )
-                default:
-                    TYLogger.error("Backend error: \(error.localizedDescription)", tag: "AI Pro Backend")
-                    self.toastService.showToast(message: error.localizedDescription)
-                    self.aiAnalysisPreviewWindowService.presentError(
-                        title: AppText.aiResultError,
-                        message: error.localizedDescription,
-                        selectionRect: selectionRect,
-                        onRetry: { [weak self] in
-                            self?.retryAIAnalysis()
-                        },
-                        onClose: { [weak self] in
-                            self?.aiAnalysisPreviewWindowService.dismiss()
-                        }
-                    )
-                }
+                self.syncStateAfterBackendError(error)
+                TYLogger.error("Backend error: \(error.localizedDescription)", tag: "AI Pro Backend")
+                self.toastService.showToast(message: error.localizedDescription)
+                self.aiAnalysisPreviewWindowService.presentError(
+                    title: AppText.aiResultError,
+                    message: error.localizedDescription,
+                    selectionRect: selectionRect,
+                    onRetry: { [weak self] in
+                        self?.retryAIAnalysis()
+                    },
+                    onClose: { [weak self] in
+                        self?.aiAnalysisPreviewWindowService.dismiss()
+                    }
+                )
             }
         } catch {
             await MainActor.run { [weak self] in
@@ -1468,6 +1453,7 @@ final class CaptureSessionService {
                     return
                 }
 
+                syncStateAfterBackendError(error)
                 TYLogger.error("Scrolling backend error", tag: "AI Pro Backend", error: error)
                 toastService.showToast(message: error.localizedDescription)
                 aiAnalysisPreviewWindowService.presentError(

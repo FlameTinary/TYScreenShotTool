@@ -28,12 +28,18 @@ final class SettingsViewController: NSViewController {
 
     // MARK: - AI Pro Login Section
 
+    private var loginSectionView: NSView?
+    private let loginSectionTitleLabel = NSTextField(labelWithString: "")
     private let loginStatusLabel = NSTextField(labelWithString: "")
     private let subscriptionInfoLabel = NSTextField(labelWithString: "")
     private let loginActionButton = NSButton(title: "", target: nil, action: nil)
     private let subscriptionActionsStack = NSStackView()
     private let subscribeButton = NSButton(title: "", target: nil, action: nil)
+    private let manageSubscriptionButton = NSButton(title: "", target: nil, action: nil)
     private let restoreSubscriptionButton = NSButton(title: "", target: nil, action: nil)
+    private let deleteAccountButton = NSButton(title: "", target: nil, action: nil)
+    private let privacyLinkButton = NSButton(title: "", target: nil, action: nil)
+    private let termsLinkButton = NSButton(title: "", target: nil, action: nil)
 
     private var pendingHotKey: ScreenshotHotKey?
     private var previousHotKey: ScreenshotHotKey?
@@ -48,24 +54,57 @@ final class SettingsViewController: NSViewController {
         fatalError("init(coder:) has not been implemented")
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     override func loadView() {
         view = NSView()
         buildLayout()
         bindActions()
         reloadValues()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleRegionPolicyDidChange),
+            name: .regionPolicyDidChange,
+            object: nil
+        )
     }
+}
+
+/// 顶部对齐的滚动容器视图，避免 NSScrollView 在窗口缩放时从底部对齐
+private final class FlippedDocumentView: NSView {
+    override var isFlipped: Bool { true }
 }
 
 // MARK: - Layout
 
 extension SettingsViewController {
     func buildLayout() {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.autohidesScrollers = true
+
+        let documentView = FlippedDocumentView()
+        scrollView.documentView = documentView
+
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
         contentStack.spacing = 16
         contentStack.edgeInsets = NSEdgeInsets(top: 24, left: 24, bottom: 24, right: 24)
 
-        view.addSubview(contentStack)
+        view.addSubview(scrollView)
+        scrollView.snp.makeConstraints { make in
+            make.edges.equalToSuperview()
+        }
+
+        documentView.addSubview(contentStack)
+        documentView.snp.makeConstraints { make in
+            make.width.equalTo(scrollView.contentView.snp.width)
+        }
         contentStack.snp.makeConstraints { make in
             make.edges.equalToSuperview()
         }
@@ -84,6 +123,7 @@ extension SettingsViewController {
         #endif
         let saveSection = makeSaveDirectorySection()
         let loginSection = makeLoginSection()
+        loginSectionView = loginSection
 
         var contentSections: [NSView] = [
             titleLabel, descriptionLabel, hotKeySection, languageSection,
@@ -127,8 +167,16 @@ extension SettingsViewController {
         appearancePopUp.action = #selector(appearanceChanged)
         subscribeButton.target = self
         subscribeButton.action = #selector(handleSubscribeAction)
+        manageSubscriptionButton.target = self
+        manageSubscriptionButton.action = #selector(handleManageSubscriptionAction)
         restoreSubscriptionButton.target = self
         restoreSubscriptionButton.action = #selector(handleRestoreSubscriptionAction)
+        deleteAccountButton.target = self
+        deleteAccountButton.action = #selector(handleDeleteAccountAction)
+        privacyLinkButton.target = self
+        privacyLinkButton.action = #selector(handleOpenPrivacyPolicy)
+        termsLinkButton.target = self
+        termsLinkButton.action = #selector(handleOpenTermsOfUse)
         #if DEBUG
         aiVisionCheckbox.target = self
         aiVisionCheckbox.action = #selector(aiVisionChanged)
@@ -175,36 +223,51 @@ extension SettingsViewController {
 
     func reloadLoginStatus() {
         guard AIAvailabilityService().isSubscriptionAllowed else {
+            // 中国大陆及未知区域严格隐藏 AI Pro 账号与订阅区块，保持纯本地工具定位
+            loginSectionView?.isHidden = true
             loginStatusLabel.stringValue = AppText.settingsLoginNotAvailable
             subscriptionInfoLabel.isHidden = true
             loginActionButton.isHidden = true
             subscribeButton.isHidden = true
+            manageSubscriptionButton.isHidden = true
             restoreSubscriptionButton.isHidden = true
+            deleteAccountButton.isHidden = true
             return
         }
 
+        loginSectionView?.isHidden = false
+        loginSectionTitleLabel.stringValue = AppText.settingsLoginSection
         subscriptionInfoLabel.isHidden = false
-        subscriptionInfoLabel.stringValue = AppText.settingsSubscriptionInfo
+        let currentPrice = AIProSubscriptionService.shared.status.product?.displayPrice ?? ""
+        subscriptionInfoLabel.stringValue = AppText.settingsSubscriptionDetailsWithPrice(currentPrice)
+        privacyLinkButton.title = AppText.aiFirstUseConsentPrivacyButton
+        termsLinkButton.title = AppText.aiProTermsOfUseButton
         loginActionButton.isHidden = false
 
         if AIProSessionManager.shared.isSignedIn {
-            let userID = AIProSessionManager.shared.currentUserID ?? "--"
             loginStatusLabel.textColor = .labelColor
             loginActionButton.title = AppText.settingsSignOut
             loginActionButton.action = #selector(handleLoginAction)
-            renderSignedInStatus(
-                userID: userID,
-                subscriptionStatus: AIProSubscriptionService.shared.status
-            )
+            renderSignedInStatus(subscriptionStatus: AIProSubscriptionService.shared.status)
 
             if AIProSubscriptionService.shared.status.needsNetworkRefresh {
                 Task {
                     let status = await AIProSubscriptionService.shared.refreshStatus()
+                    if status.isSubscribed {
+                        _ = await AIProSubscriptionService.shared.refreshUsage()
+                    }
                     guard AIProSessionManager.shared.isSignedIn else {
+                        reloadLoginStatus()
                         return
                     }
-                    let userID = AIProSessionManager.shared.currentUserID ?? "--"
-                    renderSignedInStatus(userID: userID, subscriptionStatus: status)
+                    renderSignedInStatus(subscriptionStatus: status)
+                }
+            } else if AIProSubscriptionService.shared.status.isSubscribed,
+                      AIProSubscriptionService.shared.latestUsage == nil {
+                Task {
+                    _ = await AIProSubscriptionService.shared.refreshUsage()
+                    guard AIProSessionManager.shared.isSignedIn else { return }
+                    renderSignedInStatus(subscriptionStatus: AIProSubscriptionService.shared.status)
                 }
             }
         } else {
@@ -212,11 +275,16 @@ extension SettingsViewController {
             loginActionButton.title = AppText.aiProLoginButton
             loginActionButton.action = #selector(handleLoginAction)
             subscribeButton.isHidden = true
+            manageSubscriptionButton.isHidden = true
             restoreSubscriptionButton.isHidden = true
+            deleteAccountButton.isHidden = true
         }
     }
 
-    func renderSignedInStatus(userID: String, subscriptionStatus: AIProSubscriptionStatus) {
+    func renderSignedInStatus(subscriptionStatus: AIProSubscriptionStatus) {
+        let currentPrice = subscriptionStatus.product?.displayPrice ?? ""
+        subscriptionInfoLabel.stringValue = AppText.settingsSubscriptionDetailsWithPrice(currentPrice)
+
         let statusText: String
         switch subscriptionStatus {
         case .notLoaded:
@@ -235,11 +303,35 @@ extension SettingsViewController {
             statusText = AppText.settingsSubscriptionFetchFailed
         }
 
-        loginStatusLabel.stringValue = "\(AppText.settingsSignedInAs(userID))\n\(statusText)"
+        var lines: [String] = [AppText.settingsSignedInWithApple, statusText]
+        if subscriptionStatus.isSubscribed {
+            if let expiresAt = AIProSubscriptionService.shared.latestExpiresAt {
+                let dateFormatter = DateFormatter()
+                dateFormatter.dateStyle = .medium
+                dateFormatter.timeStyle = .none
+                lines.append(AppText.settingsSubscriptionRenewsOn(dateFormatter.string(from: expiresAt)))
+            }
+            if let usage = AIProSubscriptionService.shared.latestUsage {
+                lines.append(
+                    AppText.settingsUsageSummary(
+                        monthlyUsed: usage.monthly_used_count,
+                        monthlyLimit: usage.monthly_limit_count,
+                        dailyUsed: usage.daily_used_count,
+                        dailyLimit: usage.daily_limit_count
+                    )
+                )
+            }
+        }
+
+        loginStatusLabel.stringValue = lines.joined(separator: "\n")
         subscribeButton.title = AppText.settingsSubscribe
         subscribeButton.isHidden = !subscriptionStatus.canStartPurchase
+        manageSubscriptionButton.title = AppText.aiProManageSubscriptionButton
+        manageSubscriptionButton.isHidden = !subscriptionStatus.isSubscribed
         restoreSubscriptionButton.title = AppText.settingsRestoreSubscription
         restoreSubscriptionButton.isHidden = !subscriptionStatus.canStartRestore
+        deleteAccountButton.title = AppText.settingsDeleteAccountButton
+        deleteAccountButton.isHidden = false
     }
 
     func reloadLocalizedTexts() {
@@ -537,14 +629,14 @@ private extension SettingsViewController {
     func makeLoginSection() -> NSView {
         let container = NSView()
 
-        let sectionTitle = makeSectionTitle(AppText.settingsLoginSection)
+        loginSectionTitleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        loginSectionTitleLabel.stringValue = AppText.settingsLoginSection
 
         loginStatusLabel.font = .systemFont(ofSize: 12)
         loginStatusLabel.textColor = .secondaryLabelColor
         loginStatusLabel.maximumNumberOfLines = 0
 
-        // 订阅审核截图需要清楚展示商品名称和权益。
-        // 这块说明保持在登录状态附近，方便审核人员直接对应 App Store Connect 的订阅项目。
+        // 订阅审核截图需要清楚展示商品名称、价格、周期和权益。
         subscriptionInfoLabel.font = .systemFont(ofSize: 12)
         subscriptionInfoLabel.textColor = .secondaryLabelColor
         subscriptionInfoLabel.maximumNumberOfLines = 0
@@ -559,44 +651,71 @@ private extension SettingsViewController {
         subscribeButton.action = #selector(handleSubscribeAction)
         subscribeButton.isHidden = true
 
+        manageSubscriptionButton.bezelStyle = .rounded
+        manageSubscriptionButton.target = self
+        manageSubscriptionButton.action = #selector(handleManageSubscriptionAction)
+        manageSubscriptionButton.isHidden = true
+
         restoreSubscriptionButton.bezelStyle = .rounded
         restoreSubscriptionButton.target = self
         restoreSubscriptionButton.action = #selector(handleRestoreSubscriptionAction)
         restoreSubscriptionButton.isHidden = true
 
+        deleteAccountButton.bezelStyle = .rounded
+        deleteAccountButton.contentTintColor = .systemRed
+        deleteAccountButton.target = self
+        deleteAccountButton.action = #selector(handleDeleteAccountAction)
+        deleteAccountButton.isHidden = true
+
         subscriptionActionsStack.orientation = .horizontal
         subscriptionActionsStack.alignment = .centerY
         subscriptionActionsStack.spacing = 8
+        subscriptionActionsStack.addArrangedSubview(loginActionButton)
         subscriptionActionsStack.addArrangedSubview(subscribeButton)
+        subscriptionActionsStack.addArrangedSubview(manageSubscriptionButton)
         subscriptionActionsStack.addArrangedSubview(restoreSubscriptionButton)
+        subscriptionActionsStack.addArrangedSubview(deleteAccountButton)
 
-        container.addSubview(sectionTitle)
+        privacyLinkButton.isBordered = false
+        privacyLinkButton.font = .systemFont(ofSize: 11)
+        privacyLinkButton.contentTintColor = .linkColor
+        privacyLinkButton.title = AppText.aiFirstUseConsentPrivacyButton
+
+        termsLinkButton.isBordered = false
+        termsLinkButton.font = .systemFont(ofSize: 11)
+        termsLinkButton.contentTintColor = .linkColor
+        termsLinkButton.title = AppText.aiProTermsOfUseButton
+
+        let legalLinksStack = NSStackView(views: [privacyLinkButton, termsLinkButton])
+        legalLinksStack.orientation = .horizontal
+        legalLinksStack.alignment = .centerY
+        legalLinksStack.spacing = 12
+
+        container.addSubview(loginSectionTitleLabel)
         container.addSubview(loginStatusLabel)
         container.addSubview(subscriptionInfoLabel)
-        container.addSubview(loginActionButton)
         container.addSubview(subscriptionActionsStack)
+        container.addSubview(legalLinksStack)
 
-        sectionTitle.snp.makeConstraints { make in
+        loginSectionTitleLabel.snp.makeConstraints { make in
             make.top.leading.trailing.equalToSuperview()
         }
         loginStatusLabel.snp.makeConstraints { make in
-            make.top.equalTo(sectionTitle.snp.bottom).offset(8)
+            make.top.equalTo(loginSectionTitleLabel.snp.bottom).offset(8)
             make.leading.trailing.equalToSuperview()
         }
         subscriptionInfoLabel.snp.makeConstraints { make in
             make.top.equalTo(loginStatusLabel.snp.bottom).offset(6)
             make.leading.trailing.equalToSuperview()
         }
-        loginActionButton.snp.makeConstraints { make in
-            make.top.equalTo(subscriptionInfoLabel.snp.bottom).offset(8)
+        subscriptionActionsStack.snp.makeConstraints { make in
+            make.top.equalTo(subscriptionInfoLabel.snp.bottom).offset(10)
             make.leading.equalToSuperview()
+            make.trailing.lessThanOrEqualToSuperview()
         }
-        subscriptionActionsStack.snp.makeConstraints { make in
-            make.top.equalTo(subscriptionInfoLabel.snp.bottom).offset(8)
-            make.leading.equalTo(loginActionButton.snp.trailing).offset(8)
-        }
-        subscriptionActionsStack.snp.makeConstraints { make in
-            make.bottom.equalToSuperview()
+        legalLinksStack.snp.makeConstraints { make in
+            make.top.equalTo(subscriptionActionsStack.snp.bottom).offset(6)
+            make.leading.bottom.equalToSuperview()
         }
 
         return container
@@ -697,17 +816,27 @@ private extension SettingsViewController {
         } else {
             UserDefaults.standard.set(storefrontCode, forKey: AppSettings.debugStorefrontCodeOverrideKey)
         }
+        NotificationCenter.default.post(name: .regionPolicyDidChange, object: nil)
     }
     #endif
+
+    @objc func handleRegionPolicyDidChange() {
+        reloadLoginStatus()
+    }
 
     @objc func handleChooseSaveDirectory() { chooseSaveDirectory() }
     @objc func handleClearSaveDirectory() { clearSaveDirectory() }
 
     @objc func handleLoginAction() {
         if AIProSessionManager.shared.isSignedIn {
-            AIProSessionManager.shared.signOut()
-            AIProSubscriptionService.shared.clearCachedStatus()
-            reloadLoginStatus()
+            setAccountButtonsEnabled(false)
+            setSubscriptionButtonsEnabled(false)
+            Task {
+                await AIProSubscriptionService.shared.signOutAndClearState()
+                setAccountButtonsEnabled(true)
+                setSubscriptionButtonsEnabled(true)
+                reloadLoginStatus()
+            }
         } else {
             Task {
                 await signInAndRefreshStatus()
@@ -721,8 +850,13 @@ private extension SettingsViewController {
             _ = try await AIProAuthService.shared.signIn()
             switch AIProSettingsSignInCompletionBehavior.afterSuccessfulSignIn {
             case .refreshSubscriptionStatus:
-                _ = await AIProSubscriptionService.shared.refreshStatus()
+                let status = await AIProSubscriptionService.shared.refreshStatus()
+                if status.isSubscribed {
+                    _ = await AIProSubscriptionService.shared.refreshUsage()
+                }
             }
+            reloadLoginStatus()
+        } catch AIProAuthService.AuthError.userCancelled {
             reloadLoginStatus()
         } catch {
             loginStatusLabel.stringValue = error.localizedDescription
@@ -732,6 +866,7 @@ private extension SettingsViewController {
 
     func setAccountButtonsEnabled(_ isEnabled: Bool) {
         loginActionButton.isEnabled = isEnabled
+        deleteAccountButton.isEnabled = isEnabled
     }
 
     @objc func handleSubscribeAction() {
@@ -739,17 +874,34 @@ private extension SettingsViewController {
         Task {
             let status = await AIProSubscriptionService.shared.purchaseMonthly()
             setSubscriptionButtonsEnabled(true)
-            
+
             switch status {
             case .subscribed:
-                // 订阅成功，刷新状态显示
+                _ = await AIProSubscriptionService.shared.refreshUsage()
                 reloadLoginStatus()
             case .failed(let error):
-                loginStatusLabel.stringValue = error
+                reloadLoginStatus()
+                await showSettingsAlert(
+                    title: AppText.aiProSubscriptionErrorTitle,
+                    message: error,
+                    style: .warning
+                )
             default:
-                break
+                reloadLoginStatus()
             }
         }
+    }
+
+    @objc func handleManageSubscriptionAction() {
+        NSWorkspace.shared.open(AppSettings.manageSubscriptionsURL)
+    }
+
+    @objc func handleOpenPrivacyPolicy() {
+        NSWorkspace.shared.open(AppSettings.privacyPolicyURL)
+    }
+
+    @objc func handleOpenTermsOfUse() {
+        NSWorkspace.shared.open(AppSettings.termsOfUseURL)
     }
 
     @objc func handleRestoreSubscriptionAction() {
@@ -760,20 +912,94 @@ private extension SettingsViewController {
 
             switch status {
             case .subscribed:
+                _ = await AIProSubscriptionService.shared.refreshUsage()
                 reloadLoginStatus()
             case .failed(let error):
-                loginStatusLabel.stringValue = error
+                reloadLoginStatus()
+                await showSettingsAlert(
+                    title: AppText.aiProSubscriptionErrorTitle,
+                    message: error,
+                    style: .warning
+                )
+            case .unsubscribed, .unavailable:
+                reloadLoginStatus()
+                await showSettingsAlert(
+                    title: AppText.aiProRestoreNotFoundTitle,
+                    message: AppText.aiProRestoreNotFoundMessage,
+                    style: .informational
+                )
             default:
-                renderSignedInStatus(
-                    userID: AIProSessionManager.shared.currentUserID ?? "--",
-                    subscriptionStatus: status
+                reloadLoginStatus()
+            }
+        }
+    }
+
+    @objc func handleDeleteAccountAction() {
+        Task {
+            let alert = NSAlert()
+            alert.messageText = AppText.settingsDeleteAccountConfirmTitle
+            var message = AppText.settingsDeleteAccountConfirmMessage
+            if AIProSubscriptionService.shared.status.isSubscribed {
+                message += AppText.settingsDeleteAccountSubscribedWarning
+            }
+            alert.informativeText = message
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: AppText.settingsDeleteAccountConfirmButton)
+            alert.addButton(withTitle: AppText.cancelButton)
+            if AIProSubscriptionService.shared.status.isSubscribed {
+                alert.addButton(withTitle: AppText.aiProManageSubscriptionButton)
+            }
+
+            let response: NSApplication.ModalResponse
+            if let window = view.window {
+                response = await alert.beginSheetModal(for: window)
+            } else {
+                response = alert.runModal()
+            }
+
+            if response == .alertThirdButtonReturn {
+                NSWorkspace.shared.open(AppSettings.manageSubscriptionsURL)
+                return
+            }
+
+            guard response == .alertFirstButtonReturn else {
+                return
+            }
+
+            setAccountButtonsEnabled(false)
+            setSubscriptionButtonsEnabled(false)
+            do {
+                try await AIProSubscriptionService.shared.deleteAccountAndClearState()
+                reloadLoginStatus()
+            } catch {
+                await showSettingsAlert(
+                    title: AppText.settingsDeleteAccountFailedTitle,
+                    message: error.localizedDescription,
+                    style: .warning
                 )
             }
+            setAccountButtonsEnabled(true)
+            setSubscriptionButtonsEnabled(true)
+        }
+    }
+
+    func showSettingsAlert(title: String, message: String, style: NSAlert.Style) async {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.alertStyle = style
+        alert.addButton(withTitle: AppText.aiProPromptPrimaryButton)
+
+        if let window = view.window {
+            _ = await alert.beginSheetModal(for: window)
+        } else {
+            alert.runModal()
         }
     }
 
     func setSubscriptionButtonsEnabled(_ isEnabled: Bool) {
         subscribeButton.isEnabled = isEnabled
+        manageSubscriptionButton.isEnabled = isEnabled
         restoreSubscriptionButton.isEnabled = isEnabled
     }
 

@@ -185,6 +185,16 @@ export interface BackendRepository {
    */
   createSession(userId: string): Promise<string>;
   /**
+   * 撤销当前会话令牌（退出登录）
+   * @param token 用户 Bearer Token
+   */
+  revokeSession(token: string): Promise<void>;
+  /**
+   * 永久删除用户账号及关联数据（满足 App Store 账号删除合规要求）
+   * @param userId 用户唯一标识符
+   */
+  deleteAccount(userId: string): Promise<void>;
+  /**
    * 创建或更新用户订阅记录
    * 按 originalTransactionId 查询，已存在则更新，否则创建新记录
    * @param userId 用户唯一标识符
@@ -361,6 +371,8 @@ async function handleRequest(context: RequestContext): Promise<Response> {
   const routes: Record<string, Handler> = {
     "GET /health": async () => json({ status: "ok" }),
     "POST /v1/auth/apple": handleAuthApple,
+    "POST /v1/auth/logout": withAuthenticatedUser(handleLogout),
+    "DELETE /v1/account": withAuthenticatedUser(handleDeleteAccount),
     "POST /v1/subscriptions/verify": withAuthenticatedUser(handleVerifySubscription),
     "GET /v1/subscriptions/status": withAuthenticatedUser(handleSubscriptionStatus),
     "GET /v1/usage/current": withAuthenticatedUser(handleUsageCurrent),
@@ -434,9 +446,16 @@ async function handleSubscriptionStatus(context: AuthenticatedContext): Promise<
   }
 
   const subscription = await context.repository.getSubscriptionStatus(context.user.id);
+  const effectiveStatus: SubscriptionStatus =
+    subscription.status === "active" &&
+    subscription.expiresAt &&
+    Date.parse(subscription.expiresAt) <= Date.now()
+      ? "expired"
+      : subscription.status;
+
   return json({
     user_id: subscription.userId,
-    status: subscription.status,
+    status: effectiveStatus,
     product_id: subscription.productId,
     expires_at: subscription.expiresAt ?? null
   });
@@ -479,7 +498,13 @@ async function handleAuthApple(context: RequestContext): Promise<Response> {
   }
 
   const identityToken = body.identity_token.trim();
-  const storefront = typeof body.storefront === "string" ? body.storefront.trim() : undefined;
+  const storefront = typeof body.storefront === "string" ? body.storefront.trim().toUpperCase() : undefined;
+
+  // 中国大陆区严格隔离，不创建账号或会话
+  if (storefront === "CHN") {
+    console.warn(JSON.stringify({ event: "auth_apple_blocked_region", storefront }));
+    return json({ error: "region_unavailable" }, 403);
+  }
 
   console.log(JSON.stringify({ 
     event: "auth_apple_start", 
@@ -494,7 +519,7 @@ async function handleAuthApple(context: RequestContext): Promise<Response> {
     claims = await verifyAppleJWT(identityToken, context.env.APPLE_BUNDLE_ID);
     console.log(JSON.stringify({ 
       event: "auth_apple_jwt_verified", 
-      claims: { sub: claims.sub, email: claims.email } 
+      sub: claims.sub
     }));
   } catch (error) {
     console.error(
@@ -522,6 +547,28 @@ async function handleAuthApple(context: RequestContext): Promise<Response> {
 }
 
 /**
+ * 处理退出登录请求，撤销当前 Bearer Token 会话
+ */
+async function handleLogout(context: AuthenticatedContext): Promise<Response> {
+  const token = bearerToken(context.request);
+  if (!token) {
+    return json({ error: "unauthorized" }, 401);
+  }
+
+  await context.repository.revokeSession(token);
+  return json({ ok: true });
+}
+
+/**
+ * 处理永久删除账号请求（App Store Guideline 5.1.1(v) 合规）
+ */
+async function handleDeleteAccount(context: AuthenticatedContext): Promise<Response> {
+  await context.repository.deleteAccount(context.user.id);
+  console.log(JSON.stringify({ event: "account_deleted", user_id: context.user.id }));
+  return json({ ok: true });
+}
+
+/**
  * 处理 App Store 订阅收据验证请求
  * 客户端调用 StoreKit 购买成功后，传入 signedTransaction（Apple 签名的 JWT），
  * 后端验证签名并提取交易信息写入 subscriptions 表
@@ -529,6 +576,12 @@ async function handleAuthApple(context: RequestContext): Promise<Response> {
  * @returns 订阅验证结果响应
  */
 async function handleVerifySubscription(context: AuthenticatedContext): Promise<Response> {
+  // 先校验地区权限，阻止 CHN 或未知地区写入订阅
+  const regionError = validateRegion(context.user, context.env);
+  if (regionError) {
+    return regionError;
+  }
+
   // 解析请求体
   const body = await parseJsonBody(context.request);
   if (!body || typeof body.signed_transaction !== "string" || !body.signed_transaction.trim()) {
@@ -581,17 +634,22 @@ async function handleVerifySubscription(context: AuthenticatedContext): Promise<
     return json({ error: "transaction_account_mismatch" }, 403);
   }
 
-  // 判断订阅状态：根据 expiresDate 判断是否有效
+  // 判断订阅状态：优先检查退款/撤销时间，再依据 expiresDate 判断有效或过期
   const now = Date.now();
-  const status = transaction.expiresDate && transaction.expiresDate > now ? "active" : "expired";
+  const status: SubscriptionStatus = transaction.revocationDate
+    ? "refunded"
+    : transaction.expiresDate && transaction.expiresDate > now
+      ? "active"
+      : "expired";
 
-  // 写入数据库
+  // 写入数据库（显式传递 status，避免已退款交易被写为 active）
   await context.repository.createOrUpdateSubscription(context.user.id, {
     originalTransactionId: transaction.originalTransactionId,
     latestTransactionId: transaction.transactionId,
     productId: transaction.productId,
     environment: transaction.environment,
-    expiresAt: transaction.expiresDate ? new Date(transaction.expiresDate).toISOString() : null
+    expiresAt: transaction.expiresDate ? new Date(transaction.expiresDate).toISOString() : null,
+    status
   });
 
   // 返回响应
@@ -640,6 +698,20 @@ async function handleAppleNotification(context: RequestContext): Promise<Respons
     return json({}, 200);
   }
 
+  // TEST 通知或缺少交易 JWT 时只记录日志并确认收到
+  if (notification.notificationType === "TEST" || !notification.signedTransactionInfo) {
+    console.log(
+      JSON.stringify({
+        event:
+          notification.notificationType === "TEST"
+            ? "apple_notification_test_received"
+            : "apple_notification_missing_transaction",
+        notification_type: notification.notificationType
+      })
+    );
+    return json({}, 200);
+  }
+
   // 验证交易信息 JWT 并提取交易数据
   let transaction: StoreKitTransactionPayload;
   try {
@@ -668,8 +740,18 @@ async function handleAppleNotification(context: RequestContext): Promise<Respons
     return json({}, 200);
   }
 
-  // 通知类型 → 订阅状态映射
-  const status = notificationTypeToStatus(notification.notificationType, notification.subtype);
+  // 通知类型 → 订阅状态映射；未知/纯信息类通知返回 null，不覆盖现有订阅状态
+  const status = notificationTypeToStatus(notification.notificationType, notification.subtype, transaction);
+  if (!status) {
+    console.log(
+      JSON.stringify({
+        event: "apple_notification_ignored_type",
+        notification_type: notification.notificationType,
+        subtype: notification.subtype
+      })
+    );
+    return json({}, 200);
+  }
 
   // 写入数据库（若无 appAccountToken 则无法关联用户，跳过）
   if (transaction.appAccountToken) {
@@ -707,26 +789,40 @@ async function handleAppleNotification(context: RequestContext): Promise<Respons
 
 /**
  * App Store Server 通知类型 → subscription status 映射
+ * 仅处理影响订阅权益的状态通知；信息类或未知类型返回 null 以免误授予宽限期权限
  */
-function notificationTypeToStatus(notificationType: string, _subtype?: string): SubscriptionStatus {
+function notificationTypeToStatus(
+  notificationType: string,
+  subtype?: string,
+  transaction?: StoreKitTransactionPayload
+): SubscriptionStatus | null {
+  if (transaction?.revocationDate) {
+    return "refunded";
+  }
+
   switch (notificationType) {
-    case "SUBSCRIBED":
-    case "DID_RENEW":
-    case "DID_CHANGE_RENEWAL_PREF":
-    case "DID_CHANGE_RENEWAL_STATUS":
-    case "INITIAL_BUY":
-    case "INTERACTIVE_RENEWAL":
-      return "active";
-    case "DID_FAIL_TO_RENEW":
-    case "EXPIRED":
-      return "expired";
     case "REFUND":
     case "REVOKE":
       return "refunded";
+    case "EXPIRED":
     case "GRACE_PERIOD_EXPIRED":
+      return "expired";
+    case "DID_FAIL_TO_RENEW":
+      return subtype === "GRACE_PERIOD" ? "grace_period" : "expired";
+    case "SUBSCRIBED":
+    case "DID_RENEW":
+    case "INITIAL_BUY":
+    case "INTERACTIVE_RENEWAL":
     case "RENEWAL_EXTENDED":
+    case "REFUND_REVERSED":
+    case "DID_CHANGE_RENEWAL_PREF":
+    case "DID_CHANGE_RENEWAL_STATUS":
+      if (transaction?.expiresDate && transaction.expiresDate <= Date.now()) {
+        return "expired";
+      }
+      return "active";
     default:
-      return "grace_period";
+      return null;
   }
 }
 
@@ -902,7 +998,7 @@ async function handleAnalyzeText(context: AuthenticatedContext): Promise<Respons
   const model = context.env.AI_MODEL || "gpt-5.4-mini";
   const prompt = typeof body.prompt === "string" && body.prompt.trim()
     ? body.prompt.trim()
-    : "请分析以下内容并给出有价值的见解。";
+    : "Analyze the following content and provide clear, actionable insights.";
 
   // 调用 AI 提供商
   let result: AIProviderResult;
@@ -994,6 +1090,11 @@ function validateRegion(user: UserProfile, env: BackendEnv): Response | null {
       .map((value) => value.trim().toUpperCase())
       .filter(Boolean)
   );
+
+  // "*" 表示允许中国大陆以外的所有 App Store 地区，与客户端 RegionPolicyResolver 对齐
+  if (allowedStorefronts.has("*")) {
+    return null;
+  }
 
   if (!allowedStorefronts.has(storefront)) {
     return json({ error: "region_unavailable" }, 403);

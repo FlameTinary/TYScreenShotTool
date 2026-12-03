@@ -201,37 +201,42 @@ private extension AIProPromptPresenter {
 // MARK: - 同意弹窗
 
 private extension AIProPromptPresenter {
-    /// 检查首次使用同意，未同意则展示弹窗
-    /// - Returns: true 表示已同意（可以继续），false 表示用户关闭
+    /// 检查首次使用同意，未同意则展示弹窗（支持跳转查看隐私政策后返回继续确认）
+    /// - Returns: true 表示已同意（可以继续），false 表示用户取消
     static func showConsentIfNeeded(from view: NSView?) async -> Bool {
         guard !UserDefaults.standard.bool(forKey: AppSettings.aiFirstUseConsentKey) else {
             return true
         }
 
-        let alert = NSAlert()
-        alert.messageText = AppText.aiFirstUseConsentTitle
-        alert.informativeText = AppText.aiFirstUseConsentMessage
-        alert.alertStyle = .informational
+        while true {
+            let alert = NSAlert()
+            alert.messageText = AppText.aiFirstUseConsentTitle
+            alert.informativeText = AppText.aiFirstUseConsentMessage
+            alert.alertStyle = .informational
 
-        alert.addButton(withTitle: AppText.aiFirstUseConsentAgreeButton)
-        alert.addButton(withTitle: AppText.cancelButton)
+            alert.addButton(withTitle: AppText.aiFirstUseConsentAgreeButton)
+            alert.addButton(withTitle: AppText.cancelButton)
+            alert.addButton(withTitle: AppText.aiFirstUseConsentPrivacyButton)
 
-        let response: NSApplication.ModalResponse
-        if let window = view?.window {
-            response = await alert.beginSheetModal(for: window)
-        } else {
-            response = alert.runModal()
-        }
+            let response: NSApplication.ModalResponse
+            if let window = view?.window {
+                response = await alert.beginSheetModal(for: window)
+            } else {
+                response = alert.runModal()
+            }
 
-        switch response {
-        case .alertFirstButtonReturn:
-            UserDefaults.standard.set(true, forKey: AppSettings.aiFirstUseConsentKey)
-            TYLogger.info("consent alert returned first button", tag: "AI Pro Prompt")
-            return true
-
-        default:
-            TYLogger.info("consent alert cancelled: \(response.rawValue)", tag: "AI Pro Prompt")
-            return false
+            switch response {
+            case .alertFirstButtonReturn:
+                UserDefaults.standard.set(true, forKey: AppSettings.aiFirstUseConsentKey)
+                TYLogger.info("consent alert returned first button", tag: "AI Pro Prompt")
+                return true
+            case .alertThirdButtonReturn:
+                NSWorkspace.shared.open(AppSettings.privacyPolicyURL)
+                continue
+            default:
+                TYLogger.info("consent alert cancelled: \(response.rawValue)", tag: "AI Pro Prompt")
+                return false
+            }
         }
     }
 }
@@ -271,6 +276,9 @@ private extension AIProPromptPresenter {
             _ = try await AIProAuthService.shared.signIn()
             _ = await AIProSubscriptionService.shared.refreshStatus()
             return true
+        } catch AIProAuthService.AuthError.userCancelled {
+            TYLogger.info("Sign in with Apple cancelled by user", tag: "AI Pro Prompt")
+            return false
         } catch {
             TYLogger.error("Sign in with Apple failed", tag: "AI Pro Prompt", error: error)
             // 显示错误并给用户重试机会
@@ -288,7 +296,7 @@ private extension AIProPromptPresenter {
                 errorResponse = errorAlert.runModal()
             }
 
-            if errorResponse.rawValue == 1000 {
+            if errorResponse == .alertFirstButtonReturn {
                 return false
             }
 
@@ -320,6 +328,10 @@ private extension AIProPromptPresenter {
             alert.addButton(withTitle: cancelButtonTitle)
         }
 
+        if content.primaryAction == .subscribe {
+            alert.accessoryView = makeLegalLinksAccessoryView()
+        }
+
         let response: NSApplication.ModalResponse
         if let window = view?.window {
             response = await alert.beginSheetModal(for: window)
@@ -329,6 +341,35 @@ private extension AIProPromptPresenter {
 
         let action = action(for: response, content: content)
         return await handle(action, from: view, subscriptionService: subscriptionService)
+    }
+
+    static func makeLegalLinksAccessoryView() -> NSView {
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        let privacyButton = NSButton(
+            title: AppText.aiFirstUseConsentPrivacyButton,
+            target: LegalLinkTarget.shared,
+            action: #selector(LegalLinkTarget.openPrivacyPolicy)
+        )
+        let termsButton = NSButton(
+            title: AppText.aiProTermsOfUseButton,
+            target: LegalLinkTarget.shared,
+            action: #selector(LegalLinkTarget.openTermsOfUse)
+        )
+        [privacyButton, termsButton].forEach { button in
+            button.isBordered = false
+            button.font = .systemFont(ofSize: 11)
+            button.contentTintColor = .linkColor
+            button.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(button)
+        }
+
+        NSLayoutConstraint.activate([
+            privacyButton.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            privacyButton.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            termsButton.leadingAnchor.constraint(equalTo: privacyButton.trailingAnchor, constant: 16),
+            termsButton.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+        ])
+        return container
     }
 
     static func action(
@@ -345,7 +386,7 @@ private extension AIProPromptPresenter {
         }
     }
 
-    /// 处理订阅按钮操作，购买后上报后端
+    /// 处理订阅按钮操作，购买后上报后端并向用户反馈明确结果
     static func handle(
         _ action: AIProSubscriptionPromptAction,
         from view: NSView?,
@@ -362,9 +403,62 @@ private extension AIProPromptPresenter {
             return false
         }
 
-        if case .failed(let message) = nextStatus {
+        switch nextStatus {
+        case .subscribed:
+            return true
+        case .failed(let message):
             TYLogger.error("subscription action failed: \(message)", tag: "AI Pro Prompt")
+            await showAlert(
+                from: view,
+                title: AppText.aiProSubscriptionErrorTitle,
+                message: message,
+                style: .warning
+            )
+            return false
+        case .unsubscribed, .unavailable:
+            if action == .restore {
+                await showAlert(
+                    from: view,
+                    title: AppText.aiProRestoreNotFoundTitle,
+                    message: AppText.aiProRestoreNotFoundMessage,
+                    style: .informational
+                )
+            }
+            return false
+        case .notLoaded, .loading, .regionUnavailable:
+            return false
         }
-        return nextStatus.isSubscribed
+    }
+
+    static func showAlert(
+        from view: NSView?,
+        title: String,
+        message: String,
+        style: NSAlert.Style
+    ) async {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.alertStyle = style
+        alert.addButton(withTitle: AppText.aiProPromptPrimaryButton)
+
+        if let window = view?.window {
+            _ = await alert.beginSheetModal(for: window)
+        } else {
+            alert.runModal()
+        }
+    }
+}
+
+@MainActor
+private final class LegalLinkTarget: NSObject {
+    static let shared = LegalLinkTarget()
+
+    @objc func openPrivacyPolicy() {
+        NSWorkspace.shared.open(AppSettings.privacyPolicyURL)
+    }
+
+    @objc func openTermsOfUse() {
+        NSWorkspace.shared.open(AppSettings.termsOfUseURL)
     }
 }

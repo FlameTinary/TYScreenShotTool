@@ -1358,41 +1358,6 @@ final class CaptureOverlayView: NSView {
         menu.popUp(positioning: nil, at: menuOrigin, in: toolbarContainerView)
     }
 
-    // private func presentAIMenuAtCurrentMouseLocation() -> Bool {
-    //     let menu = makeAIMenu()
-    //     return menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
-    // }
-
-    // private func makeAIMenu() -> NSMenu {
-    //     let menu = NSMenu()
-
-    //     for mode in AIAnalysisMode.topLevelModes {
-    //         let item = NSMenuItem(title: mode.menuTitle, action: #selector(handleAIMenuSelection(_:)), keyEquivalent: "")
-    //         item.target = self
-    //         item.representedObject = mode
-    //         menu.addItem(item)
-    //     }
-
-    //     let translationItem = NSMenuItem(
-    //         title: AppText.aiTranslationMenu,
-    //         action: nil,
-    //         keyEquivalent: ""
-    //     )
-    //     let translationMenu = NSMenu()
-
-    //     for language in AITranslationLanguage.allCases {
-    //         let mode = AIAnalysisMode.translation(language)
-    //         let item = NSMenuItem(title: mode.menuTitle, action: #selector(handleAIMenuSelection(_:)), keyEquivalent: "")
-    //         item.target = self
-    //         item.representedObject = mode
-    //         translationMenu.addItem(item)
-    //     }
-
-    //     menu.setSubmenu(translationMenu, for: translationItem)
-    //     menu.addItem(translationItem)
-    //     return menu
-    // }
-
     @objc
     private func handleAIMenuSelection(_ sender: NSMenuItem) {
         guard let mode = sender.representedObject as? AIAnalysisMode else {

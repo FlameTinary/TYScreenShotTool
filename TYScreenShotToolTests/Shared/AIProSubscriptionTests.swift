@@ -228,6 +228,76 @@ final class AIProSubscriptionTests: XCTestCase {
         XCTAssertEqual(status, .unavailable)
     }
 
+    func test_backendActiveStatusGrantsAccessEvenWithoutLoadedOrCachedProduct() {
+        let status = AIProSubscriptionStatus.statusAfterBackendRefresh(
+            loadedProduct: nil,
+            cachedProduct: nil,
+            backendStatus: "active",
+            backendProductID: AIProSubscriptionProductID.monthly
+        )
+
+        XCTAssertTrue(status.isSubscribed)
+        XCTAssertEqual(status.product?.id, AIProSubscriptionProductID.monthly)
+    }
+
+    func test_promptContentForUnsubscribedIncludesAutoRenewalTerms() {
+        let defaults = UserDefaults.standard
+        let original = defaults.string(forKey: AppSettings.appLanguageKey)
+        defaults.set(AppLanguage.english.storageValue, forKey: AppSettings.appLanguageKey)
+        defer {
+            if let original {
+                defaults.set(original, forKey: AppSettings.appLanguageKey)
+            } else {
+                defaults.removeObject(forKey: AppSettings.appLanguageKey)
+            }
+        }
+
+        let content = AIProSubscriptionPromptContent(status: .unsubscribed(Self.monthlyProduct))
+
+        XCTAssertEqual(content.primaryAction, .subscribe)
+        XCTAssertEqual(content.secondaryAction, .restore)
+        XCTAssertTrue(content.message.contains("$4.99"))
+        XCTAssertTrue(content.message.contains("auto-renew"))
+    }
+
+    func test_unavailableMessageAvoidsDeveloperJargon() {
+        let defaults = UserDefaults.standard
+        let original = defaults.string(forKey: AppSettings.appLanguageKey)
+        defaults.set(AppLanguage.english.storageValue, forKey: AppSettings.appLanguageKey)
+        defer {
+            if let original {
+                defaults.set(original, forKey: AppSettings.appLanguageKey)
+            } else {
+                defaults.removeObject(forKey: AppSettings.appLanguageKey)
+            }
+        }
+
+        let message = AppText.aiProSubscriptionUnavailableMessage
+        XCTAssertFalse(message.contains("StoreKit"))
+        XCTAssertFalse(message.contains("Sandbox"))
+        XCTAssertFalse(message.contains("App Store Connect"))
+    }
+
+    func test_backendPromptFollowsEffectiveAppLanguage() {
+        let defaults = UserDefaults.standard
+        let original = defaults.string(forKey: AppSettings.appLanguageKey)
+        defer {
+            if let original {
+                defaults.set(original, forKey: AppSettings.appLanguageKey)
+            } else {
+                defaults.removeObject(forKey: AppSettings.appLanguageKey)
+            }
+        }
+
+        defaults.set(AppLanguage.english.storageValue, forKey: AppSettings.appLanguageKey)
+        let englishPrompt = AIAnalysisMode.summary.backendPrompt ?? ""
+        XCTAssertTrue(englishPrompt.contains("English"))
+
+        defaults.set(AppLanguage.simplifiedChinese.storageValue, forKey: AppSettings.appLanguageKey)
+        let chinesePrompt = AIAnalysisMode.summary.backendPrompt ?? ""
+        XCTAssertTrue(chinesePrompt.contains("简体中文"))
+    }
+
     @MainActor
     func test_storeKitConfigurationCanPurchaseMonthlyProduct() async throws {
         let isEnabledByEnvironment = ProcessInfo.processInfo.environment["TSHOT_RUN_STOREKIT_SANDBOX_TESTS"] == "1"

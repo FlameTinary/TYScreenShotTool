@@ -82,7 +82,26 @@ require_contains "$WRANGLER_FILE" '"AI_PROVIDER": "openai"' "Worker default AI p
 require_contains "$WRANGLER_FILE" '"AI_MODEL": "gpt-4.1-mini"' "Worker default AI model should be an image-capable model."
 require_contains "$WRANGLER_FILE" '"OPENAI_BASE_URL": "https://api.openai.com"' "Worker default base URL should match OpenAI provider."
 require_contains "$WRANGLER_FILE" '"APPLE_BUNDLE_ID": "com.sheldon.TShot"' "Worker Apple bundle ID must match the app bundle ID."
+require_contains "$WRANGLER_FILE" '"ALLOWED_STOREFRONTS": "\*"' "Worker ALLOWED_STOREFRONTS must allow all territories outside CHN."
 require_contains "$WORKER_TYPES_FILE" 'APPLE_BUNDLE_ID: "com.sheldon.TShot"' "Generated Worker types must be refreshed after Apple bundle ID changes."
+require_contains "$ROOT_DIR/backend/worker/src/app.ts" '"POST /v1/auth/logout"' "Backend must expose POST /v1/auth/logout route."
+require_contains "$ROOT_DIR/backend/worker/src/app.ts" '"DELETE /v1/account"' "Backend must expose DELETE /v1/account route for App Store account deletion."
+if awk '
+  /case "GRACE_PERIOD_EXPIRED":/ { saw_gpe = 1 }
+  saw_gpe && /return "grace_period"/ { found = 1 }
+  saw_gpe && /return "expired"/ { saw_gpe = 0 }
+  END { exit found ? 0 : 1 }
+' "$ROOT_DIR/backend/worker/src/app.ts"; then
+  fail "GRACE_PERIOD_EXPIRED notification must map to expired, not grace_period."
+fi
+require_contains "$ROOT_DIR/TYScreenShotTool/Shared/AppSettings.swift" "static let privacyPolicyURL" "AppSettings must define privacyPolicyURL."
+require_contains "$ROOT_DIR/TYScreenShotTool/Shared/AppSettings.swift" "static let termsOfUseURL" "AppSettings must define termsOfUseURL."
+if rg -n '"[^"]*[\p{Han}][^"]*"' \
+  "$ROOT_DIR/TYScreenShotTool/Services/AIProAuthService.swift" \
+  "$ROOT_DIR/TYScreenShotTool/Services/AIProBackendClient.swift" \
+  "$ROOT_DIR/TYScreenShotTool/Shared/AIAnalysisMode.swift" >/dev/null; then
+  fail "AIProAuthService, AIProBackendClient, and AIAnalysisMode must not hardcode Chinese literals."
+fi
 require_contains "$WRANGLER_FILE" '"nodejs_compat"' "Worker must enable nodejs_compat for Apple signed-data verification."
 require_file "$LOCAL_STOREKIT_MIGRATION_FILE"
 require_contains "$LOCAL_STOREKIT_MIGRATION_FILE" "'Xcode'" "Supabase subscriptions environment constraint must allow local Xcode StoreKit transactions for development restore tests."

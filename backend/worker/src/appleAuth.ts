@@ -104,6 +104,8 @@ export interface StoreKitTransactionPayload {
   environment: "Sandbox" | "Production" | "Xcode" | "LocalTesting";
   /** 订阅到期时间（Unix 毫秒时间戳），仅自动续期订阅有此字段 */
   expiresDate?: number | undefined;
+  /** 订阅退款或撤销时间（Unix 毫秒时间戳，可选） */
+  revocationDate?: number | undefined;
   /** 购买时间（Unix 毫秒时间戳） */
   purchaseDate: number;
   /** JWT 签名时间（Unix 毫秒时间戳） */
@@ -125,8 +127,8 @@ export interface AppStoreNotificationPayload {
   bundleId: string;
   /** 交易环境 */
   environment: "Sandbox" | "Production";
-  /** 经过签名的交易信息 JWT */
-  signedTransactionInfo: string;
+  /** 经过签名的交易信息 JWT（TEST 通知不包含此字段） */
+  signedTransactionInfo?: string | undefined;
   /** 通知唯一标识符 */
   notificationUUID: string;
   /** 通知签名时间（Unix 毫秒时间戳） */
@@ -223,6 +225,7 @@ export async function verifyStoreKitTransactionJWT(
     bundleId,
     environment: normalizedEnv,
     ...(typeof payload.expiresDate === "number" ? { expiresDate: payload.expiresDate } : {}),
+    ...(typeof payload.revocationDate === "number" ? { revocationDate: payload.revocationDate } : {}),
     purchaseDate: payload.purchaseDate ?? 0,
     signedDate: payload.signedDate ?? 0,
     ...(payload.appAccountToken !== undefined ? { appAccountToken: payload.appAccountToken } : {})
@@ -253,7 +256,8 @@ export async function verifyAppStoreNotificationJWT(
   }
 
   const data = payload.data;
-  if (!data || !data.signedTransactionInfo) {
+  const isTestNotification = String(notificationType) === "TEST";
+  if (!data || (!isTestNotification && !data.signedTransactionInfo)) {
     throw new Error("App Store notification missing data.signedTransactionInfo");
   }
 
@@ -270,7 +274,7 @@ export async function verifyAppStoreNotificationJWT(
     ...(payload.subtype !== undefined ? { subtype: String(payload.subtype) } : {}),
     bundleId,
     environment: normalizedEnv,
-    signedTransactionInfo: data.signedTransactionInfo,
+    ...(data.signedTransactionInfo ? { signedTransactionInfo: data.signedTransactionInfo } : {}),
     notificationUUID: payload.notificationUUID ?? "",
     signedDate: payload.signedDate ?? 0
   };

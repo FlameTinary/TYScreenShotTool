@@ -216,15 +216,15 @@ extension AIProAuthService {
         var errorDescription: String? {
             switch self {
             case .userCancelled:
-                return "已取消登录"
+                return AppText.aiProAuthCancelled
             case .invalidIdentityToken:
-                return "Apple 返回的凭据无效"
+                return AppText.aiProAuthInvalidCredential
             case .appleAuthFailed(let message):
-                return "Apple 登录失败：\(message)"
+                return AppText.aiProAuthFailed(message)
             case .timeout:
-                return "登录超时，请确认已启用 Sign in with Apple 能力并正确签名"
+                return AppText.aiProAuthTimeout
             case .unknown:
-                return "未知登录错误"
+                return AppText.aiProAuthUnknown
             }
         }
     }

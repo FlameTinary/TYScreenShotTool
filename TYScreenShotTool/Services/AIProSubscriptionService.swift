@@ -29,6 +29,10 @@ final class AIProSubscriptionService {
 
     /// 当前订阅状态（对外只读）
     private(set) var status: AIProSubscriptionStatus
+    /// 最近一次从后端查询到的订阅到期/续期时间
+    private(set) var latestExpiresAt: Date?
+    /// 最近一次从后端查询到的当月/当日用量
+    private(set) var latestUsage: UsageResponse?
 
     private init() {
         self.backendClient = AIProBackendClient()
@@ -76,11 +80,53 @@ final class AIProSubscriptionService {
 
     /// 清除订阅状态缓存
     ///
-    /// 退出登录时调用，清除本地缓存的订阅状态和商品信息。
+    /// 退出登录时调用，清除本地缓存的订阅状态、用量和商品信息。
     func clearCachedStatus() {
         monthlyProduct = nil
+        latestExpiresAt = nil
+        latestUsage = nil
         status = .notLoaded
         AIProSubscriptionStatus.clearCachedStatus()
+    }
+
+    /// 刷新当前登录用户的月度/当日 AI 使用额度
+    @discardableResult
+    func refreshUsage() async -> UsageResponse? {
+        guard AIProSessionManager.shared.isSignedIn,
+              AIAvailabilityService().isSubscriptionAllowed else {
+            latestUsage = nil
+            return nil
+        }
+
+        do {
+            let usage = try await backendClient.fetchUsage()
+            latestUsage = usage
+            return usage
+        } catch {
+            TYLogger.warn("Failed to fetch AI usage summary: \(error.localizedDescription)", tag: "AI Pro Subscription")
+            return latestUsage
+        }
+    }
+
+    /// 退出登录：尽力通知后端撤销当前会话，并清理本地登录态与订阅缓存
+    func signOutAndClearState() async {
+        if AIProSessionManager.shared.isSignedIn {
+            do {
+                try await backendClient.logout()
+            } catch {
+                TYLogger.warn("Backend logout skipped or failed: \(error.localizedDescription)", tag: "AI Pro Subscription")
+            }
+        }
+        AIProSessionManager.shared.signOut()
+        clearCachedStatus()
+    }
+
+    /// 永久删除账号：要求后端删除成功后再清理本地会话、缓存和同意标记
+    func deleteAccountAndClearState() async throws {
+        try await backendClient.deleteAccount()
+        AIProSessionManager.shared.signOut()
+        clearCachedStatus()
+        UserDefaults.standard.removeObject(forKey: AppSettings.aiFirstUseConsentKey)
     }
 
     /// 刷新订阅状态
@@ -120,6 +166,7 @@ final class AIProSubscriptionService {
         // 步骤2：调用后端 API 查询订阅状态
         do {
             let subscription = try await backendClient.fetchSubscriptionStatus()
+            latestExpiresAt = Self.parseISO8601Date(subscription.expires_at)
             // 根据后端返回计算最终状态
             status = AIProSubscriptionStatus.statusAfterBackendRefresh(
                 loadedProduct: viewModel,
@@ -132,8 +179,15 @@ final class AIProSubscriptionService {
         } catch let error as AIProBackendError {
             // 处理特定的后端错误
             switch error {
+            case .authRequired:
+                // Bearer Token 已失效或撤销，清理本地过期会话
+                AIProSessionManager.shared.signOut()
+                clearCachedStatus()
+                status = .failed(error.localizedDescription)
             case .regionUnavailable:
                 // 区域不可用（中国大陆），清除缓存
+                latestExpiresAt = nil
+                latestUsage = nil
                 status = .regionUnavailable
                 AIProSubscriptionStatus.clearCachedStatus()
             default:
@@ -371,10 +425,25 @@ private extension AIProSubscriptionService {
         do {
             let response = try await backendClient.verifySubscription(signedTransaction: jws)
             TYLogger.info("Backend verify success: \(response.status)", tag: "AI Pro Subscription")
+            latestExpiresAt = Self.parseISO8601Date(response.expires_at)
             return response.status == "active" || response.status == "grace_period"
         } catch {
             TYLogger.error("Backend verify failed", tag: "AI Pro Subscription", error: error)
             return false
         }
+    }
+
+    static func parseISO8601Date(_ raw: String?) -> Date? {
+        guard let raw, !raw.isEmpty else {
+            return nil
+        }
+        let formatterWithFractional = ISO8601DateFormatter()
+        formatterWithFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatterWithFractional.date(from: raw) {
+            return date
+        }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: raw)
     }
 }

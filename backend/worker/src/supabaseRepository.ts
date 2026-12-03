@@ -191,14 +191,35 @@ export class SupabaseRepository implements BackendRepository {
     const token = [...tokenBytes].map((b) => b.toString(16).padStart(2, "0")).join("");
     const tokenHash = await sha256Hex(token);
 
-    // 存入 app_sessions 表，有效期 7 天
+    // 存入 app_sessions 表，有效期 90 天，避免长期使用的订阅用户频繁被要求重新登录
     await this.insert("app_sessions", {
       user_id: userId,
       token_hash: tokenHash,
-      expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+      expires_at: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString()
     });
 
     return token;
+  }
+
+  /**
+   * 撤销当前会话令牌（退出登录）
+   * @param token 用户 Bearer Token
+   */
+  async revokeSession(token: string): Promise<void> {
+    const tokenHash = await sha256Hex(token);
+    await this.update(
+      "app_sessions",
+      { token_hash: `eq.${tokenHash}`, revoked_at: "is.null" },
+      { revoked_at: new Date().toISOString() }
+    );
+  }
+
+  /**
+   * 永久删除用户账号（外键级联删除会话、订阅、用量和配额记录）
+   * @param userId 用户唯一标识符
+   */
+  async deleteAccount(userId: string): Promise<void> {
+    await this.delete("users", { id: `eq.${userId}` });
   }
 
   /**
@@ -303,10 +324,14 @@ export class SupabaseRepository implements BackendRepository {
       limit: "1"
     });
     const row = rows[0];
+    let status: SubscriptionStatus = row?.status ?? "inactive";
+    if (status === "active" && row?.expires_at && Date.parse(row.expires_at) <= Date.now()) {
+      status = "expired";
+    }
 
     return {
       userId,
-      status: row?.status ?? "inactive",
+      status,
       productId: row?.product_id ?? null,
       expiresAt: row?.expires_at ?? null
     };
@@ -423,6 +448,29 @@ export class SupabaseRepository implements BackendRepository {
 
     if (!response.ok) {
       throw new Error(`Supabase update failed: ${response.status}`);
+    }
+  }
+
+  /**
+   * 执行 Supabase REST API 删除操作（DELETE）
+   * @param table 表名
+   * @param params URL 查询参数（用于匹配要删除的行）
+   */
+  private async delete(table: string, params: Record<string, string>): Promise<void> {
+    const url = new URL(`/rest/v1/${table}`, this.env.SUPABASE_URL);
+    for (const [key, value] of Object.entries(params)) {
+      url.searchParams.set(key, value);
+    }
+
+    const response = await fetch(url, {
+      method: "DELETE",
+      headers: this.headers({
+        Prefer: "return=minimal"
+      })
+    });
+
+    if (!response.ok) {
+      throw new Error(`Supabase delete failed: ${response.status}`);
     }
   }
 

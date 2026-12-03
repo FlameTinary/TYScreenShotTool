@@ -88,10 +88,13 @@ enum AIProSubscriptionStatus: Equatable {
         let isActive = backendStatus == "active" || backendStatus == "grace_period"
 
         if isActive {
-            guard let product else {
-                return .unavailable
-            }
-            return .subscribed(product)
+            let activeProduct = product ?? AIProSubscriptionProduct(
+                id: backendProductID ?? AIProSubscriptionProductID.monthly,
+                displayName: "AI Pro Monthly",
+                displayPrice: "",
+                description: "AI Pro Monthly"
+            )
+            return .subscribed(activeProduct)
         }
 
         guard let loadedProduct else {

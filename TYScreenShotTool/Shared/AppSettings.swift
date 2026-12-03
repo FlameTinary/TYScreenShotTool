@@ -71,6 +71,15 @@ enum AppSettings {
     /// AI Pro 订阅状态缓存，用于启动后快速判断工具栏 AI 入口权限。
     static let aiProSubscriptionStatusCacheKey = "aiPro.subscriptionStatusCache"
 
+    // MARK: - AI Pro Legal & Subscription URLs
+
+    /// 隐私政策链接（App Store 合规及 AI Pro 同意提示使用）
+    static let privacyPolicyURL = URL(string: "https://github.com/FlameTinary/TYScreenShotTool/blob/main/docs/privacy-policy.md")!
+    /// 使用条款链接（Apple 标准 EULA）
+    static let termsOfUseURL = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
+    /// App Store 订阅管理链接
+    static let manageSubscriptionsURL = URL(string: "https://apps.apple.com/account/subscriptions")!
+
     // MARK: - AI Pro First Use Consent
 
     /// 首次使用 AI Pro 是否已同意数据上传提示
