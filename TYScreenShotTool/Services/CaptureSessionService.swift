@@ -133,12 +133,33 @@ final class CaptureSessionService {
                 self.transition(to: .overlayPresented)
                 self.overlayService.presentOverlay(screenImages: self.pendingScreenImages)
             } catch ScreenCaptureError.permissionRequired {
-                print("Screen Recording permission required.")
-                print("Please restart the app after granting permission.")
+                print("Screen Recording permission required. Please restart the app after granting permission.")
+                await self.presentScreenRecordingPermissionAlert()
             } catch {
                 print("Capture prepare failed: \(error.localizedDescription)")
+                await MainActor.run {
+                    self.toastService.showToast(message: error.localizedDescription)
+                }
             }
         }
+    }
+
+    @MainActor
+    private func presentScreenRecordingPermissionAlert() {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = AppText.screenRecordingPermissionTitle
+        alert.informativeText = AppText.screenRecordingPermissionMessage
+        alert.addButton(withTitle: AppText.openSystemSettingsButton)
+        alert.addButton(withTitle: AppText.cancelButton)
+
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        let response = alert.runModal()
+        guard response == .alertFirstButtonReturn,
+              let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") else {
+            return
+        }
+        NSWorkspace.shared.open(url)
     }
 
     func setSourceApplication(_ application: NSRunningApplication?) {
