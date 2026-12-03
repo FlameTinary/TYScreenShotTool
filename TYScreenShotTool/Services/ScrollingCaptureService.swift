@@ -154,6 +154,10 @@ final class ScrollingCaptureService {
             return nil
         }
 
+        guard previous.isIdentical(to: current) == false else {
+            return nil
+        }
+
         let frameHeight = min(previous.height, current.height)
         let minimumShift = max(18, frameHeight / 20)
         let maximumShift = min(Int(Double(frameHeight) * 0.45), frameHeight - 1)
@@ -167,6 +171,10 @@ final class ScrollingCaptureService {
             current: current,
             shift: 0
         )
+        guard baselineDifference > 0 else {
+            return nil
+        }
+
         let match = bestScrollMatch(
             previous: previous,
             current: current,
@@ -180,7 +188,7 @@ final class ScrollingCaptureService {
 
         let absoluteThreshold = 14
         let relativeThreshold = Int(Double(baselineDifference) * 0.45)
-        let allowedScore = max(absoluteThreshold, relativeThreshold)
+        let allowedScore = min(max(absoluteThreshold, relativeThreshold), baselineDifference - 1)
 
         guard match.score <= allowedScore else {
             return nil

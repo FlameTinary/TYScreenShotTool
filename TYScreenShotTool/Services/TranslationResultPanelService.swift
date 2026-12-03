@@ -152,6 +152,7 @@ final class TranslationResultPanelService {
     func dismiss() {
         print("[LocalTranslation] translation window will close")
         panel.close()
+        containerView.subviews.forEach { $0.removeFromSuperview() }
         hostingController = nil
         print("[LocalTranslation] translation window closed")
     }

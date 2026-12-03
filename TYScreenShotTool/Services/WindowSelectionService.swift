@@ -108,8 +108,12 @@ private extension WindowSelectionService {
         )
     }
 
-    func appKitScreenFrame(from cgFrame: CGRect, on screen: NSScreen) -> CGRect? {
-        let convertedY = screen.frame.maxY - cgFrame.origin.y - cgFrame.height
+    func appKitScreenFrame(from cgFrame: CGRect, on _: NSScreen) -> CGRect? {
+        guard let primaryMaxY = primaryScreenMaxY() else {
+            return nil
+        }
+
+        let convertedY = primaryMaxY - cgFrame.origin.y - cgFrame.height
 
         let frame = CGRect(
             x: cgFrame.origin.x,
@@ -133,6 +137,11 @@ private extension WindowSelectionService {
     }
 
     func cgPoint(from point: CGPoint, on screen: NSScreen) -> CGPoint {
-        CGPoint(x: point.x, y: screen.frame.maxY - point.y)
+        let primaryMaxY = primaryScreenMaxY() ?? screen.frame.maxY
+        return CGPoint(x: point.x, y: primaryMaxY - point.y)
+    }
+
+    func primaryScreenMaxY() -> CGFloat? {
+        (NSScreen.screens.first { $0.frame.origin == .zero } ?? NSScreen.screens.first)?.frame.maxY
     }
 }

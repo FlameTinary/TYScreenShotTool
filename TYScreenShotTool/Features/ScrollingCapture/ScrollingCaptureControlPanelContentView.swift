@@ -13,8 +13,8 @@ final class ScrollingCaptureControlPanelContentView: NSView {
     // MARK: - Constants
 
     private let symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 16, weight: .medium)
-    private let buttonTintColor = NSColor.white
-    private let disabledTintColor = NSColor.white.withAlphaComponent(0.35)
+    private let buttonTintColor = NSColor.labelColor
+    private let disabledTintColor = NSColor.labelColor.withAlphaComponent(0.35)
 
     // MARK: - Buttons
 
@@ -63,15 +63,22 @@ final class ScrollingCaptureControlPanelContentView: NSView {
     // MARK: - Public API
 
     func configure(isOCREnabled: Bool, isTranslateEnabled: Bool, isAIEnabled: Bool) {
+        cancelButton.hoverToolTip = AppText.captureCancel
+        ocrButton.hoverToolTip = "OCR"
+        translateButton.hoverToolTip = AppText.captureTranslate
+        aiButton.hoverToolTip = "AI"
+        saveButton.hoverToolTip = AppText.captureSave
+        copyButton.hoverToolTip = AppText.captureCopy
+
         ocrButton.isHidden = !isOCREnabled
         translateButton.isHidden = !isTranslateEnabled
         aiButton.isHidden = !isAIEnabled
         ocrButton.isEnabled = isOCREnabled
         translateButton.isEnabled = isTranslateEnabled
         aiButton.isEnabled = isAIEnabled
-        applyButtonAppearance(ocrButton)
-        applyButtonAppearance(translateButton)
-        applyButtonAppearance(aiButton)
+        [cancelButton, ocrButton, translateButton, aiButton, saveButton, copyButton].forEach {
+            applyButtonAppearance($0)
+        }
     }
 
     /// 当前可见按钮数量（用于计算工具栏宽度）

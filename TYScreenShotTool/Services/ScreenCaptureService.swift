@@ -254,13 +254,13 @@ final class ScreenCaptureService {
     }
 
     private func screenCaptureRect(from rect: CGRect) throws -> CGRect {
-        guard let desktopMaxY = NSScreen.screens.map(\.frame.maxY).max() else {
+        guard let primaryMaxY = (NSScreen.screens.first { $0.frame.origin == .zero } ?? NSScreen.screens.first)?.frame.maxY else {
             throw ScreenCaptureError.displayNotFound
         }
 
         return CGRect(
             x: rect.origin.x,
-            y: desktopMaxY - rect.maxY,
+            y: primaryMaxY - rect.maxY,
             width: rect.width,
             height: rect.height
         )

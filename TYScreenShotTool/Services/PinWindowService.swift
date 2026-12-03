@@ -99,9 +99,10 @@ final class PinWindowService {
     private func positionWindow(_ window: NSWindow, contentSize: NSSize, sourceRect: CGRect) {
         let targetScreen = screen(containing: sourceRect) ?? NSScreen.main
         let visibleFrame = targetScreen?.visibleFrame ?? .zero
+        let frameSize = window.frame.size == .zero ? contentSize : window.frame.size
         let origin = CGPoint(
-            x: visibleFrame.maxX - contentSize.width - defaultEdgeInset,
-            y: visibleFrame.maxY - contentSize.height - defaultEdgeInset
+            x: visibleFrame.maxX - frameSize.width - defaultEdgeInset,
+            y: visibleFrame.maxY - frameSize.height - defaultEdgeInset
         )
         window.setFrameOrigin(origin)
     }

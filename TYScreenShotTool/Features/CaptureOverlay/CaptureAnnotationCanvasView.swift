@@ -25,18 +25,27 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
             if oldValue != currentTool {
                 cancelActiveTextInput()
                 temporaryAnnotation = nil
+                isDraggingAnnotation = false
+                annotationDragStartPoint = nil
+                interactionStartMousePoint = nil
                 hoverMosaicTarget = .none
                 activeMosaicTarget = .none
+                activeMosaicIndex = nil
                 hoverRectTarget = .none
                 activeRectTarget = .none
+                activeRectIndex = nil
                 hoverEllipseTarget = .none
                 activeEllipseTarget = .none
+                activeEllipseIndex = nil
                 hoverLineTarget = .none
                 activeLineTarget = .none
+                activeLineIndex = nil
                 hoverArrowTarget = .none
                 activeArrowTarget = .none
+                activeArrowIndex = nil
                 hoverPenTarget = .none
                 activePenTarget = .none
+                activePenIndex = nil
                 hoverTextTarget = .none
                 hoverTextIndex = nil
                 pendingTextEditClick = nil
@@ -436,8 +445,19 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
         if let pendingIdx = pendingTextEditClick {
             pendingTextEditClick = nil
             annotationDragStartPoint = nil
+            let editingBeforeCommit = textEditingIndex
+            let countBeforeCommit = annotations.count
             commitActiveTextIfNeeded()
-            beginEditText(at: pendingIdx)
+            if annotations.count < countBeforeCommit, let editingBeforeCommit {
+                if editingBeforeCommit == pendingIdx {
+                    needsDisplay = true
+                    return
+                }
+                let adjustedIdx = editingBeforeCommit < pendingIdx ? pendingIdx - 1 : pendingIdx
+                beginEditText(at: adjustedIdx)
+            } else {
+                beginEditText(at: pendingIdx)
+            }
             needsDisplay = true
             return
         }
@@ -525,28 +545,25 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        guard let currentTool else {
+            return
+        }
         let point = convert(event.locationInWindow, from: nil)
-        updateMosaicHover(at: point)
-        updateRectHover(at: point)
-        updateEllipseHover(at: point)
-        updateLineHover(at: point)
-        updateArrowHover(at: point)
-        updatePenHover(at: point)
-        updateTextHover(at: point)
+        updateHover(at: point, for: currentTool)
     }
 
     override func cursorUpdate(with event: NSEvent) {
+        guard let currentTool else {
+            return
+        }
         let point = convert(event.locationInWindow, from: nil)
-        updateMosaicHover(at: point)
-        updateRectHover(at: point)
-        updateEllipseHover(at: point)
-        updateLineHover(at: point)
-        updateArrowHover(at: point)
-        updatePenHover(at: point)
-        updateTextHover(at: point)
+        updateHover(at: point, for: currentTool)
     }
 
     override func mouseExited(with event: NSEvent) {
+        guard currentTool != nil else {
+            return
+        }
         hoverMosaicTarget = .none
         hoverRectTarget = .none
         hoverEllipseTarget = .none
@@ -558,6 +575,25 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
         applyCursorForCurrentState()
     }
 
+    private func updateHover(at point: CGPoint, for tool: AnnotationTool) {
+        switch tool {
+        case .mosaic:
+            updateMosaicHover(at: point)
+        case .rectangle:
+            updateRectHover(at: point)
+        case .ellipse:
+            updateEllipseHover(at: point)
+        case .line:
+            updateLineHover(at: point)
+        case .arrow:
+            updateArrowHover(at: point)
+        case .pen:
+            updatePenHover(at: point)
+        case .text:
+            updateTextHover(at: point)
+        }
+    }
+
     func resetAnnotations() {
         cancelActiveTextInput()
         annotations.removeAll()
@@ -565,6 +601,13 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
         currentPoint = nil
         temporaryAnnotation = nil
         selectedAnnotationIndex = nil
+        isDraggingAnnotation = false
+        annotationDragStartPoint = nil
+        interactionStartMousePoint = nil
+        activeMosaicIndex = nil
+        activeMosaicTarget = .none
+        hoverMosaicTarget = .none
+        interactionStartMosaicRect = nil
         activeRectIndex = nil
         activeRectTarget = .none
         hoverRectTarget = .none
@@ -592,6 +635,7 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
         interactionStartPenPoints = nil
         hoverTextTarget = .none
         hoverTextIndex = nil
+        pendingTextEditClick = nil
         textEditingIndex = nil
         annotationsDidChange?(annotations)
         needsDisplay = true
@@ -610,7 +654,7 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
             annotations[idx] = .line(start: start, end: end, value)
         case let (.arrow(start, end, currentProps), .arrow(value)):
             var newValue = value
-            if value.isCurved && value.curveControl1 == nil {
+            if value.isCurved && (!currentProps.isCurved || value.curveControl1 == nil) {
                 // isCurved 从 false 切换到 true 时，使用当前起始/终点计算默认控制点
                 newValue = value.withDefaultControlPoints(from: start, to: end)
             } else if !value.isCurved {
@@ -757,7 +801,8 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
     /// - 在文字标注位置创建预填文字的 NSTextField
     /// - 用户可修改内容后按回车提交（或点击外部失去焦点后提交）
     private func beginEditText(at index: Int) {
-        guard case let .text(value, origin, properties) = annotations[index] else { return }
+        guard annotations.indices.contains(index),
+              case let .text(value, origin, properties) = annotations[index] else { return }
 
         let textBounds = properties.estimatedBounds(for: value, origin: origin)
         // 编辑框宽度保证足够的编辑空间，与新建输入保持一致
@@ -1252,7 +1297,10 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
             return
         }
 
-        let clipBounds = path.bounds.insetBy(dx: -20, dy: -20)
+        let padding = max(20, path.lineWidth / 2 + 4)
+        let clipBounds = path.bounds
+            .insetBy(dx: -padding, dy: -padding)
+            .intersection(bounds)
         guard clipBounds.width > 0, clipBounds.height > 0, bounds.width > 0, bounds.height > 0 else {
             return
         }
@@ -1289,7 +1337,12 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
         }
 
         context.saveGState()
-        path.addClip()
+        context.addPath(path.cgPath)
+        context.setLineWidth(path.lineWidth)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        context.replacePathWithStrokedPath()
+        context.clip()
         context.draw(cgImage, in: clipBounds)
         context.restoreGState()
     }
@@ -1465,32 +1518,65 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
             return rect
         }
 
-        return constrainedResizeRect(minX: minX, maxX: maxX, minY: minY, maxY: maxY)
+        return constrainedResizeRect(minX: minX, maxX: maxX, minY: minY, maxY: maxY, target: target)
     }
 
     private func constrainedRect(_ rect: CGRect) -> CGRect {
-        CGRect(
-            x: min(max(rect.minX, bounds.minX), bounds.maxX - rect.width),
-            y: min(max(rect.minY, bounds.minY), bounds.maxY - rect.height),
-            width: rect.width,
-            height: rect.height
+        let clampedWidth = min(rect.width, bounds.width)
+        let clampedHeight = min(rect.height, bounds.height)
+        return CGRect(
+            x: min(max(rect.minX, bounds.minX), bounds.maxX - clampedWidth),
+            y: min(max(rect.minY, bounds.minY), bounds.maxY - clampedHeight),
+            width: clampedWidth,
+            height: clampedHeight
         )
     }
 
-    private func constrainedResizeRect(minX: CGFloat, maxX: CGFloat, minY: CGFloat, maxY: CGFloat) -> CGRect {
+    private func constrainedResizeRect(
+        minX: CGFloat,
+        maxX: CGFloat,
+        minY: CGFloat,
+        maxY: CGFloat,
+        target: AnnotationResizeTarget,
+        minimumSize: CGFloat = CaptureAnnotationCanvasView.minimumMosaicSize
+    ) -> CGRect {
         var adjustedMinX = max(minX, bounds.minX)
         var adjustedMaxX = min(maxX, bounds.maxX)
         var adjustedMinY = max(minY, bounds.minY)
         var adjustedMaxY = min(maxY, bounds.maxY)
 
-        if adjustedMaxX - adjustedMinX < Self.minimumMosaicSize {
-            adjustedMaxX = min(bounds.maxX, adjustedMinX + Self.minimumMosaicSize)
-            adjustedMinX = max(bounds.minX, adjustedMaxX - Self.minimumMosaicSize)
+        if adjustedMaxX - adjustedMinX < minimumSize {
+            switch target {
+            case .resizeLeft, .resizeTopLeft, .resizeBottomLeft:
+                adjustedMinX = adjustedMaxX - minimumSize
+            case .resizeRight, .resizeTopRight, .resizeBottomRight:
+                adjustedMaxX = adjustedMinX + minimumSize
+            default:
+                break
+            }
+            adjustedMinX = max(bounds.minX, adjustedMinX)
+            adjustedMaxX = min(bounds.maxX, adjustedMaxX)
+            if adjustedMaxX - adjustedMinX < minimumSize {
+                adjustedMaxX = min(bounds.maxX, adjustedMinX + minimumSize)
+                adjustedMinX = max(bounds.minX, adjustedMaxX - minimumSize)
+            }
         }
 
-        if adjustedMaxY - adjustedMinY < Self.minimumMosaicSize {
-            adjustedMaxY = min(bounds.maxY, adjustedMinY + Self.minimumMosaicSize)
-            adjustedMinY = max(bounds.minY, adjustedMaxY - Self.minimumMosaicSize)
+        if adjustedMaxY - adjustedMinY < minimumSize {
+            switch target {
+            case .resizeBottom, .resizeBottomLeft, .resizeBottomRight:
+                adjustedMinY = adjustedMaxY - minimumSize
+            case .resizeTop, .resizeTopLeft, .resizeTopRight:
+                adjustedMaxY = adjustedMinY + minimumSize
+            default:
+                break
+            }
+            adjustedMinY = max(bounds.minY, adjustedMinY)
+            adjustedMaxY = min(bounds.maxY, adjustedMaxY)
+            if adjustedMaxY - adjustedMinY < minimumSize {
+                adjustedMaxY = min(bounds.maxY, adjustedMinY + minimumSize)
+                adjustedMinY = max(bounds.minY, adjustedMaxY - minimumSize)
+            }
         }
 
         return CGRect(
@@ -1668,29 +1754,19 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
     ) -> CGRect {
         let deltaX = currentPoint.x - startPoint.x
         let deltaY = currentPoint.y - startPoint.y
-        let minRadius = Self.minimumEllipseRadius
+        let minSize = Self.minimumEllipseRadius * 2
 
         switch target {
         case .move:
             return constrainedRect(rect.offsetBy(dx: deltaX, dy: deltaY))
         case .resizeTop:
-            var newRect = rect
-            newRect.size.height = max(minRadius * 2, rect.size.height + deltaY)
-            return constrainedRect(newRect)
+            return constrainedResizeRect(minX: rect.minX, maxX: rect.maxX, minY: rect.minY, maxY: rect.maxY + deltaY, target: target, minimumSize: minSize)
         case .resizeBottom:
-            var newRect = rect
-            newRect.origin.y += deltaY
-            newRect.size.height = max(minRadius * 2, rect.size.height - deltaY)
-            return constrainedRect(newRect)
+            return constrainedResizeRect(minX: rect.minX, maxX: rect.maxX, minY: rect.minY + deltaY, maxY: rect.maxY, target: target, minimumSize: minSize)
         case .resizeLeft:
-            var newRect = rect
-            newRect.origin.x += deltaX
-            newRect.size.width = max(minRadius * 2, rect.size.width - deltaX)
-            return constrainedRect(newRect)
+            return constrainedResizeRect(minX: rect.minX + deltaX, maxX: rect.maxX, minY: rect.minY, maxY: rect.maxY, target: target, minimumSize: minSize)
         case .resizeRight:
-            var newRect = rect
-            newRect.size.width = max(minRadius * 2, rect.size.width + deltaX)
-            return constrainedRect(newRect)
+            return constrainedResizeRect(minX: rect.minX, maxX: rect.maxX + deltaX, minY: rect.minY, maxY: rect.maxY, target: target, minimumSize: minSize)
         case .resizeTopLeft, .resizeTopRight, .resizeBottomLeft, .resizeBottomRight:
             return updatedEllipseFromDiagonalResize(from: rect, startPoint: startPoint, currentPoint: currentPoint, target: target)
         case .resizeLineStart, .resizeLineEnd, .resizeArrowControl1, .resizeArrowControl2, .none:
@@ -1716,7 +1792,11 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
 
         guard startDist > 0 else { return rect }
 
-        let scale = max(minRadius / min(initialRx, initialRy), currentDist / startDist)
+        let minScale = minRadius / max(min(initialRx, initialRy), 1)
+        let maxScaleX = bounds.width > 0 ? (bounds.width / 2) / max(initialRx, 1) : 1
+        let maxScaleY = bounds.height > 0 ? (bounds.height / 2) / max(initialRy, 1) : 1
+        let maxScale = max(minScale, min(maxScaleX, maxScaleY))
+        let scale = min(max(minScale, currentDist / startDist), maxScale)
         let newRx = max(initialRx * scale, minRadius)
         let newRy = max(initialRy * scale, minRadius)
 
@@ -1833,15 +1913,11 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
             )
             return (fromStart, newEnd)
         case .move:
-            let newStart = CGPoint(
-                x: min(max(fromStart.x + deltaX, bounds.minX), bounds.maxX),
-                y: min(max(fromStart.y + deltaY, bounds.minY), bounds.maxY)
+            let clamped = clampedMoveDelta(CGPoint(x: deltaX, y: deltaY), forPoints: [fromStart, fromEnd])
+            return (
+                CGPoint(x: fromStart.x + clamped.x, y: fromStart.y + clamped.y),
+                CGPoint(x: fromEnd.x + clamped.x, y: fromEnd.y + clamped.y)
             )
-            let newEnd = CGPoint(
-                x: min(max(fromEnd.x + deltaX, bounds.minX), bounds.maxX),
-                y: min(max(fromEnd.y + deltaY, bounds.minY), bounds.maxY)
-            )
-            return (newStart, newEnd)
         default:
             return (fromStart, fromEnd)
         }
@@ -2005,22 +2081,15 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
             return (fromStart, fromEnd, fromControl1, newControl2)
 
         case .move:
-            let newStart = CGPoint(
-                x: min(max(fromStart.x + deltaX, bounds.minX), bounds.maxX),
-                y: min(max(fromStart.y + deltaY, bounds.minY), bounds.maxY)
-            )
-            let newEnd = CGPoint(
-                x: min(max(fromEnd.x + deltaX, bounds.minX), bounds.maxX),
-                y: min(max(fromEnd.y + deltaY, bounds.minY), bounds.maxY)
-            )
-            let newControl1 = isCurved ? CGPoint(
-                x: min(max(fromControl1.x + deltaX, bounds.minX), bounds.maxX),
-                y: min(max(fromControl1.y + deltaY, bounds.minY), bounds.maxY)
-            ) : nil
-            let newControl2 = isCurved ? CGPoint(
-                x: min(max(fromControl2.x + deltaX, bounds.minX), bounds.maxX),
-                y: min(max(fromControl2.y + deltaY, bounds.minY), bounds.maxY)
-            ) : nil
+            var allPoints = [fromStart, fromEnd]
+            if isCurved {
+                allPoints.append(contentsOf: [fromControl1, fromControl2])
+            }
+            let clamped = clampedMoveDelta(CGPoint(x: deltaX, y: deltaY), forPoints: allPoints)
+            let newStart = CGPoint(x: fromStart.x + clamped.x, y: fromStart.y + clamped.y)
+            let newEnd = CGPoint(x: fromEnd.x + clamped.x, y: fromEnd.y + clamped.y)
+            let newControl1 = isCurved ? CGPoint(x: fromControl1.x + clamped.x, y: fromControl1.y + clamped.y) : nil
+            let newControl2 = isCurved ? CGPoint(x: fromControl2.x + clamped.x, y: fromControl2.y + clamped.y) : nil
             return (newStart, newEnd, newControl1, newControl2)
 
         default:
@@ -2083,12 +2152,12 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
 
     private func updateTextHover(at point: CGPoint) {
         let previous = hoverTextTarget
+        let previousIndex = hoverTextIndex
         var newTarget: AnnotationResizeTarget = .none
         var newHoveredIndex: Int?
 
         for index in annotations.indices.reversed() {
-            guard case let .text(value, origin, properties) = annotations[index],
-                  index != selectedAnnotationIndex else { continue }
+            guard case let .text(value, origin, properties) = annotations[index] else { continue }
             let textBounds = properties.estimatedBounds(for: value, origin: origin)
             if textBounds.insetBy(dx: -12, dy: -12).contains(point) {
                 newTarget = .move
@@ -2099,7 +2168,7 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
 
         hoverTextTarget = newTarget
         hoverTextIndex = newHoveredIndex
-        if previous != hoverTextTarget || hoverTextIndex != nil {
+        if previous != hoverTextTarget || previousIndex != hoverTextIndex {
             needsDisplay = true
             applyCursorForCurrentState()
         }
@@ -2160,11 +2229,9 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
             return newPoints
 
         case .move:
+            let clamped = clampedMoveDelta(CGPoint(x: deltaX, y: deltaY), forPoints: fromPoints)
             return fromPoints.map { point in
-                CGPoint(
-                    x: min(max(point.x + deltaX, bounds.minX), bounds.maxX),
-                    y: min(max(point.y + deltaY, bounds.minY), bounds.maxY)
-                )
+                CGPoint(x: point.x + clamped.x, y: point.y + clamped.y)
             }
 
         default:
@@ -2305,6 +2372,24 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
         return CGPoint(x: x, y: y)
     }
 
+    private func clampedMoveDelta(_ delta: CGPoint, forPoints points: [CGPoint]) -> CGPoint {
+        guard let minX = points.map(\.x).min(),
+              let maxX = points.map(\.x).max(),
+              let minY = points.map(\.y).min(),
+              let maxY = points.map(\.y).max() else {
+            return delta
+        }
+        let clampedX = min(max(delta.x, bounds.minX - minX), bounds.maxX - maxX)
+        let clampedY = min(max(delta.y, bounds.minY - minY), bounds.maxY - maxY)
+        return CGPoint(x: clampedX, y: clampedY)
+    }
+
+    private func clampedMoveDelta(_ delta: CGPoint, forRect rect: CGRect) -> CGPoint {
+        let clampedX = min(max(delta.x, bounds.minX - rect.minX), bounds.maxX - rect.maxX)
+        let clampedY = min(max(delta.y, bounds.minY - rect.minY), bounds.maxY - rect.maxY)
+        return CGPoint(x: clampedX, y: clampedY)
+    }
+
     // MARK: - 拖拽移动已选中标注
 
     private func moveAnnotation(at index: Int, by delta: CGPoint) {
@@ -2312,36 +2397,46 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
 
         switch annotations[index] {
         case let .rectangle(rect, props):
-            annotations[index] = .rectangle(rect.offsetBy(dx: delta.x, dy: delta.y), props)
+            annotations[index] = .rectangle(constrainedRect(rect.offsetBy(dx: delta.x, dy: delta.y)), props)
         case let .ellipse(rect, props):
-            annotations[index] = .ellipse(rect.offsetBy(dx: delta.x, dy: delta.y), props)
+            annotations[index] = .ellipse(constrainedRect(rect.offsetBy(dx: delta.x, dy: delta.y)), props)
         case let .line(start, end, props):
+            let clamped = clampedMoveDelta(delta, forPoints: [start, end])
             annotations[index] = .line(
-                start: CGPoint(x: start.x + delta.x, y: start.y + delta.y),
-                end: CGPoint(x: end.x + delta.x, y: end.y + delta.y),
+                start: CGPoint(x: start.x + clamped.x, y: start.y + clamped.y),
+                end: CGPoint(x: end.x + clamped.x, y: end.y + clamped.y),
                 props
             )
         case let .arrow(start, end, props):
+            var allPoints = [start, end]
+            if props.isCurved {
+                let (c1, c2) = props.effectiveControlPoints(from: start, to: end)
+                allPoints.append(contentsOf: [c1, c2])
+            }
+            let clamped = clampedMoveDelta(delta, forPoints: allPoints)
             var movedProps = props
             if let c1 = props.curveControl1 {
-                movedProps.curveControl1 = CGPoint(x: c1.x + delta.x, y: c1.y + delta.y)
+                movedProps.curveControl1 = CGPoint(x: c1.x + clamped.x, y: c1.y + clamped.y)
             }
             if let c2 = props.curveControl2 {
-                movedProps.curveControl2 = CGPoint(x: c2.x + delta.x, y: c2.y + delta.y)
+                movedProps.curveControl2 = CGPoint(x: c2.x + clamped.x, y: c2.y + clamped.y)
             }
             annotations[index] = .arrow(
-                start: CGPoint(x: start.x + delta.x, y: start.y + delta.y),
-                end: CGPoint(x: end.x + delta.x, y: end.y + delta.y),
+                start: CGPoint(x: start.x + clamped.x, y: start.y + clamped.y),
+                end: CGPoint(x: end.x + clamped.x, y: end.y + clamped.y),
                 movedProps
             )
         case let .pen(points, props):
-            annotations[index] = .pen(points: points.map { CGPoint(x: $0.x + delta.x, y: $0.y + delta.y) }, props)
+            let clamped = clampedMoveDelta(delta, forPoints: points)
+            annotations[index] = .pen(points: points.map { CGPoint(x: $0.x + clamped.x, y: $0.y + clamped.y) }, props)
         case let .mosaic(rect, props):
-            annotations[index] = .mosaic(rect.offsetBy(dx: delta.x, dy: delta.y), props)
+            annotations[index] = .mosaic(constrainedRect(rect.offsetBy(dx: delta.x, dy: delta.y)), props)
         case let .text(value, origin, props):
+            let textBounds = props.estimatedBounds(for: value, origin: origin)
+            let clamped = clampedMoveDelta(delta, forRect: textBounds)
             annotations[index] = .text(
                 value: value,
-                origin: CGPoint(x: origin.x + delta.x, y: origin.y + delta.y),
+                origin: CGPoint(x: origin.x + clamped.x, y: origin.y + clamped.y),
                 properties: props
             )
         }
@@ -2413,7 +2508,7 @@ final class CaptureAnnotationCanvasView: NSView, NSTextFieldDelegate {
             return rect
         }
 
-        return constrainedResizeRect(minX: minX, maxX: maxX, minY: minY, maxY: maxY)
+        return constrainedResizeRect(minX: minX, maxX: maxX, minY: minY, maxY: maxY, target: target)
     }
 
     private func mosaicInteractionTarget(for point: CGPoint, in rect: CGRect) -> AnnotationResizeTarget {

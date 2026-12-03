@@ -91,8 +91,9 @@ final class CaptureOverlayView: NSView {
     private let toolbarSelectedTintColor = NSColor.systemCyan
     private let toolbarButtonSize = CGSize(width: 30, height: 30)
     private let toolbarTextButtonMinWidth: CGFloat = 44
-    private let toolbarButtonTintColor = NSColor.white
-    private let toolbarButtonDisabledTintColor = NSColor.white.withAlphaComponent(0.35)
+    private let toolbarButtonTintColor = NSColor.labelColor
+    private let toolbarButtonDisabledTintColor = NSColor.labelColor.withAlphaComponent(0.35)
+    private weak var activeTooltipButton: ToolbarHoverButton?
     private var currentAnnotationTool: AnnotationTool?
 
     /// 属性面板
@@ -200,7 +201,7 @@ final class CaptureOverlayView: NSView {
             }
 
             NSColor.white.setStroke()
-            let path = NSBezierPath(rect: previewSelectionRect)
+            let path = cutoutPath(for: previewSelectionRect)
             path.lineWidth = 2
             path.stroke()
         }
@@ -363,7 +364,7 @@ final class CaptureOverlayView: NSView {
         topBarContainerView.isHidden = false
         toolbarContainerView.isHidden = false
         toolbarTooltipView.isHidden = true
-        aiButton.isEnabled = true
+        setAIButtonEnabled(true)
 
         updateAnnotationSourceImage()
         applyLocalizedStrings()
@@ -381,6 +382,7 @@ final class CaptureOverlayView: NSView {
 
         isLongCaptureGuideMode = true
         suppressFrozenBackground = true
+        hideToolbarTooltip()
         previewContainerView.isHidden = true
         topBarContainerView.isHidden = true
         toolbarContainerView.isHidden = true
@@ -403,6 +405,7 @@ final class CaptureOverlayView: NSView {
         previewContainerView.isHidden = false
         topBarContainerView.isHidden = false
         toolbarContainerView.isHidden = false
+        updateVisiblePropertyPanel()
         needsLayout = true
         needsDisplay = true
     }
@@ -441,7 +444,7 @@ final class CaptureOverlayView: NSView {
         penPanelView.isHidden = true
         mosaicPanelView.isHidden = true
         textPanelView.isHidden = true
-        aiButton.isEnabled = true
+        setAIButtonEnabled(true)
         needsDisplay = true
         NSCursor.crosshair.set()
     }
@@ -454,9 +457,14 @@ final class CaptureOverlayView: NSView {
     func applyAppearanceStyling() {
         topBarContainerView.material = .popover
         toolbarContainerView.material = .popover
+        toolbarTooltipView.material = .popover
         sizeLabel.textColor = .labelColor
         cornerRadiusLabel.textColor = .labelColor
+        toolbarTooltipLabel.textColor = .labelColor
         shadowToggle.contentTintColor = .controlAccentColor
+        updateAnnotationToolSelection()
+        [undoButton, longCaptureButton, ocrButton, translateButton, aiButton, pinButton, copyButton, saveButton, cancelButton]
+            .forEach { applyToolbarButtonAppearance($0, isSelected: false) }
         annotationCanvasView.applyAppearanceStyling()
     }
 
@@ -969,6 +977,7 @@ final class CaptureOverlayView: NSView {
         addSubview(penPanelView)
         addSubview(mosaicPanelView)
         addSubview(textPanelView)
+        addSubview(toolbarTooltipView)
     }
 
     private func configureToolbar() {
@@ -1066,7 +1075,6 @@ final class CaptureOverlayView: NSView {
         toolbarContainerView.addSubview(saveButton)
         toolbarContainerView.addSubview(cancelButton)
         addSubview(toolbarContainerView)
-        addSubview(toolbarTooltipView)
     }
 
     private func applyLocalizedStrings() {
@@ -1074,27 +1082,17 @@ final class CaptureOverlayView: NSView {
         shadowToggle.title = AppText.captureShadow
 
         for tool in AnnotationTool.allCases {
-            annotationToolButtons[tool]?.toolTip = tool.title
             annotationToolButtons[tool]?.setAccessibilityLabel(tool.title)
         }
 
-        undoButton.toolTip = AppText.captureUndo
         undoButton.setAccessibilityLabel(AppText.captureUndo)
-        longCaptureButton.toolTip = AppText.captureLongCapture
         longCaptureButton.setAccessibilityLabel(AppText.captureLongCapture)
-        ocrButton.toolTip = "OCR"
         ocrButton.setAccessibilityLabel("OCR")
-        translateButton.toolTip = AppText.captureTranslate
         translateButton.setAccessibilityLabel(AppText.captureTranslate)
-        aiButton.toolTip = "AI"
         aiButton.setAccessibilityLabel("AI")
-        pinButton.toolTip = AppText.capturePin
         pinButton.setAccessibilityLabel(AppText.capturePin)
-        copyButton.toolTip = AppText.captureCopy
         copyButton.setAccessibilityLabel(AppText.captureCopy)
-        saveButton.toolTip = AppText.captureSave
         saveButton.setAccessibilityLabel(AppText.captureSave)
-        cancelButton.toolTip = AppText.captureCancel
         cancelButton.setAccessibilityLabel(AppText.captureCancel)
 
         updateToolbarHoverTooltips()
@@ -1139,16 +1137,6 @@ final class CaptureOverlayView: NSView {
         let topBarX = min(
             max(previewSelectionRect.minX, 24),
             bounds.maxX - topBarWidth - 24
-        )
-        let topBarY = min(
-            bounds.maxY - topBarHeight - 24,
-            previewSelectionRect.maxY + 16
-        )
-        topBarContainerView.frame = CGRect(
-            x: topBarX,
-            y: topBarY,
-            width: topBarWidth,
-            height: topBarHeight
         )
 
         var currentTopBarX = topBarPaddingX
@@ -1217,6 +1205,17 @@ final class CaptureOverlayView: NSView {
             height: toolbarHeight
         )
 
+        let topBarY = min(
+            bounds.maxY - topBarHeight - 24,
+            max(previewSelectionRect.maxY + 16, toolbarY + toolbarHeight + 8)
+        )
+        topBarContainerView.frame = CGRect(
+            x: topBarX,
+            y: topBarY,
+            width: topBarWidth,
+            height: topBarHeight
+        )
+
         var currentToolbarX = toolbarPaddingX
         for button in toolbarButtons {
             button.frame.origin = CGPoint(
@@ -1251,6 +1250,7 @@ final class CaptureOverlayView: NSView {
     }
 
     private func updatePreviewAppearance() {
+        previewContainerView.layer?.cornerRadius = previewStyle.cornerRadius
         previewClipView.layer?.cornerRadius = previewStyle.cornerRadius
         previewContainerView.layer?.shadowColor = NSColor.black.cgColor
         previewContainerView.layer?.shadowOpacity = previewStyle.showsShadow ? 0.25 : 0
@@ -1376,6 +1376,7 @@ final class CaptureOverlayView: NSView {
             return
         }
 
+        annotationCanvasView.commitActiveTextIfNeeded()
         if currentAnnotationTool != tool {
             annotationCanvasView.selectedAnnotationIndex = nil
         }
@@ -1422,7 +1423,7 @@ final class CaptureOverlayView: NSView {
         button.isBordered = false
         button.bezelStyle = .regularSquare
         button.focusRingType = .none
-        button.toolTip = toolTip
+        button.toolTip = nil
         button.hoverToolTip = toolTip
         button.onHoverChanged = { [weak self, weak button] isHovered in
             guard let self, let button else {
@@ -1451,7 +1452,7 @@ final class CaptureOverlayView: NSView {
         button.isBordered = false
         button.bezelStyle = .regularSquare
         button.focusRingType = .none
-        button.toolTip = toolTip
+        button.toolTip = nil
         button.hoverToolTip = toolTip
         button.onHoverChanged = { [weak self, weak button] isHovered in
             guard let self, let button else {
@@ -1485,7 +1486,7 @@ final class CaptureOverlayView: NSView {
         button.isBordered = false
         button.bezelStyle = .regularSquare
         button.focusRingType = .none
-        button.toolTip = toolTip
+        button.toolTip = nil
         button.hoverToolTip = toolTip
         button.onHoverChanged = { [weak self, weak button] isHovered in
             guard let self, let button else {
@@ -1524,7 +1525,7 @@ final class CaptureOverlayView: NSView {
         button.isBordered = false
         button.bezelStyle = .regularSquare
         button.focusRingType = .none
-        button.toolTip = toolTip
+        button.toolTip = nil
         button.hoverToolTip = toolTip
         button.onHoverChanged = { [weak self, weak button] isHovered in
             guard let self, let button else {
@@ -1605,8 +1606,10 @@ final class CaptureOverlayView: NSView {
         }
 
         if isHovered {
+            activeTooltipButton = button
             showToolbarTooltip(for: button)
-        } else {
+        } else if activeTooltipButton === button {
+            activeTooltipButton = nil
             hideToolbarTooltip()
         }
     }
@@ -1661,6 +1664,7 @@ final class CaptureOverlayView: NSView {
     }
 
     private func hideToolbarTooltip() {
+        activeTooltipButton = nil
         toolbarTooltipView.isHidden = true
     }
 
@@ -1722,8 +1726,16 @@ final class CaptureOverlayView: NSView {
             toolbarFrame.maxY + Self.rectanglePanelSpacing,
             bounds.maxY - panelSize.height - 24
         )
-        let aboveOverlapsTopBar = fallbackAboveY < topBarFrame.maxY + Self.rectanglePanelSpacing
-        let canPlaceAbove = aboveOverlapsTopBar == false
+        let aboveRect = CGRect(
+            x: clampedX,
+            y: fallbackAboveY,
+            width: panelSize.width,
+            height: panelSize.height
+        )
+        let aboveOverlapsTopBar = aboveRect.intersects(
+            topBarFrame.insetBy(dx: 0, dy: -Self.rectanglePanelSpacing)
+        )
+        let canPlaceAbove = aboveOverlapsTopBar == false && fallbackAboveY >= toolbarFrame.maxY + Self.rectanglePanelSpacing
 
         let panelY: CGFloat
         if belowFits {

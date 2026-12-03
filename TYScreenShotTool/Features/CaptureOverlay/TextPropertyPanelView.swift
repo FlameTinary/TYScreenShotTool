@@ -110,6 +110,10 @@ final class TextPropertyPanelView: NSVisualEffectView {
         )
 
         let colorLabel = NSTextField(labelWithString: AppText.annotationPanelColor)
+        colorLabel.font = .systemFont(ofSize: 10, weight: .medium)
+        colorLabel.textColor = .secondaryLabelColor
+        colorLabel.setContentHuggingPriority(.required, for: .horizontal)
+        colorLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         let colorGrid = NSGridView(views: [
             Array(colorButtons.prefix(4)),
             Array(colorButtons.suffix(4))
@@ -133,7 +137,6 @@ final class TextPropertyPanelView: NSVisualEffectView {
         colorLabel.snp.makeConstraints { make in
             make.leading.equalTo(leftStack.snp.trailing).offset(12)
             make.top.equalToSuperview().offset(2)
-            make.width.equalTo(22)
         }
 
         colorGrid.snp.makeConstraints { make in

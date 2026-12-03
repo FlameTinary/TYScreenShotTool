@@ -78,15 +78,15 @@ final class CaptureOverlayService {
             overlayView.onDragStarted = { [weak self] in
                 self?.onDragStarted?()
             }
-            overlayView.onSelection = { [weak self] rect in
-                guard let self, let window = overlayView.window else {
+            overlayView.onSelection = { [weak self, weak overlayView] rect in
+                guard let self, let overlayView, let window = overlayView.window else {
                     return
                 }
 
                 self.onSelectionCompleted?(window.convertToScreen(rect))
             }
-            overlayView.windowCandidateProvider = { [weak self] localPoint in
-                guard let self, let window = overlayView.window else {
+            overlayView.windowCandidateProvider = { [weak self, weak overlayView] localPoint in
+                guard let self, let overlayView, let window = overlayView.window else {
                     return nil
                 }
 
@@ -101,8 +101,8 @@ final class CaptureOverlayService {
                     windowID: candidate.windowID
                 )
             }
-            overlayView.onWindowSelectionConfirmed = { [weak self] candidate in
-                guard let self, let window = overlayView.window else {
+            overlayView.onWindowSelectionConfirmed = { [weak self, weak overlayView] candidate in
+                guard let self, let overlayView, let window = overlayView.window else {
                     return
                 }
 
@@ -114,8 +114,8 @@ final class CaptureOverlayService {
                     )
                 )
             }
-            overlayView.onPreviewSelectionChanged = { [weak self] rect in
-                guard let self, let window = overlayView.window else {
+            overlayView.onPreviewSelectionChanged = { [weak self, weak overlayView] rect in
+                guard let self, let overlayView, let window = overlayView.window else {
                     return
                 }
 

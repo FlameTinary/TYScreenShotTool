@@ -118,6 +118,18 @@ final class ScrollingCapturePreviewWindowService {
         panel.orderFrontRegardless()
     }
 
+    /// 临时隐藏预览窗口（用于弹出模态提示框时避免遮挡）
+    func hidePreviewTemporarily() {
+        panel.orderOut(nil)
+    }
+
+    /// 恢复临时隐藏的预览窗口
+    func restorePreviewAfterTemporaryHide() {
+        if attachmentSide != nil {
+            panel.orderFrontRegardless()
+        }
+    }
+
     /// 关闭预览窗口
     func dismissPreview() {
         panel.orderOut(nil)
@@ -136,7 +148,7 @@ final class ScrollingCapturePreviewWindowService {
         let outerMargin: CGFloat = 24
 
         // 计算避让区域：selectionRect 和工具栏的合并区域，加入安全间距
-        let occupiedRect = selectionRect.union(toolbarScreenRect)
+        let occupiedRect = toolbarScreenRect.isEmpty ? selectionRect : selectionRect.union(toolbarScreenRect)
         let avoidRect = occupiedRect.insetBy(
             dx: -scrollingPreviewSpacing,
             dy: -scrollingPreviewSpacing

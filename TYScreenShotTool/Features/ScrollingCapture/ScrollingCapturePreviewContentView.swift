@@ -16,8 +16,8 @@ enum ScrollingCapturePreviewContent {
 @MainActor
 final class ScrollingCapturePreviewContentView: NSView {
     private let imageView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let messageLabel = NSTextField(labelWithString: "")
+    private let titleLabel = NSTextField(wrappingLabelWithString: "")
+    private let messageLabel = NSTextField(wrappingLabelWithString: "")
     // private let badgeLabel = NSTextField(labelWithString: AppText.captureLongCapture)
 
     override init(frame frameRect: NSRect) {
@@ -63,8 +63,11 @@ private extension ScrollingCapturePreviewContentView {
 
         messageLabel.font = .systemFont(ofSize: 12)
         messageLabel.textColor = .secondaryLabelColor
+        messageLabel.cell?.wraps = true
+        messageLabel.lineBreakMode = .byWordWrapping
         messageLabel.maximumNumberOfLines = 0
         messageLabel.alignment = .center
+        messageLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         // badgeLabel.font = .systemFont(ofSize: 11, weight: .medium)
         // badgeLabel.textColor = .secondaryLabelColor

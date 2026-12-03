@@ -65,6 +65,7 @@ final class CaptureSessionService {
     private var sourceApplication: NSRunningApplication?
     private var isPreparingSession = false
     private var isInScrollingCaptureMode = false
+    private var scrollingSessionID = UUID()
     private var scrollingCaptureFrames: [CGImage] = []
     private var scrollingCaptureResultImage: CGImage?
     private var scrollingCaptureResultRevision = 0
@@ -74,8 +75,17 @@ final class CaptureSessionService {
     private var scrollingOCRRequestID = 0
     private var scrollingOCRInFlightRevision: Int?
     private var scrollingOCRTask: Task<Void, Never>?
+    private var scrollingTranslateRequestID = 0
+    private var scrollingTranslateTask: Task<Void, Never>?
     private var scrollingAIRequestID = UUID()
+    private var normalOCRRequestID = 0
+    private var normalOCRTask: Task<Void, Never>?
+    private var normalTranslateRequestID = 0
+    private var normalTranslateTask: Task<Void, Never>?
+    private var normalAIRequestID = UUID()
+    private var normalAITask: Task<Void, Never>?
     private var isAIAnalysisInProgress = false
+    private var isExportingCapture = false
     private var pendingAIAnalysisMode: AIAnalysisMode?
 
     init(
@@ -191,6 +201,7 @@ final class CaptureSessionService {
 
         guard rect.width > 1, rect.height > 1 else {
             print("Capture skipped: invalid selection")
+            clearPendingCapture()
             overlayService.dismissOverlay()
             transition(to: .selectionCompleted)
             transition(to: .idle)
@@ -268,30 +279,35 @@ final class CaptureSessionService {
     /// - Returns: 复制结果
     /// - Throws: 复制失败时抛出错误
     func copyPendingCapture(style: CapturePreviewStyle, annotations: [CaptureAnnotation]) {
-        guard state == .selectionCompleted, let pendingCaptureSource else {
+        guard state == .selectionCompleted, isExportingCapture == false, let pendingCaptureSource else {
             return
         }
 
+        isExportingCapture = true
+        invalidateNormalAsyncRequests()
         ocrPreviewWindowService.dismiss()
         aiAnalysisPreviewWindowService.dismiss()
-        Task {
+        translationResultPanelService.dismiss()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isExportingCapture = false }
+
             do {
                 let selectionRect = pendingCaptureSource.selectionRect
-                let image = try await captureImageForPendingSource(pendingCaptureSource)
-                let exportedImage = try exportedImage(
+                let image = try await self.captureImageForPendingSource(pendingCaptureSource)
+                guard self.state == .selectionCompleted else { return }
+                let exportedImage = try self.exportedImage(
                     from: image,
                     style: style,
                     annotations: annotations,
                     previewSize: selectionRect.size
                 )
-                try clipboardService.copyImage(exportedImage)
+                try self.clipboardService.copyImage(exportedImage)
                 print("Clipboard Copy Success")
-                await MainActor.run {
-                    toastService.showToast(message: AppText.screenshotCopiedToast)
-                    overlayService.dismissOverlay()
-                }
-                clearPendingCapture()
-                transition(to: .idle)
+                self.toastService.showToast(message: AppText.screenshotCopiedToast)
+                self.overlayService.dismissOverlay()
+                self.clearPendingCapture()
+                self.transition(to: .idle)
             } catch ScreenCaptureError.invalidSelection {
                 print("Capture skipped: invalid selection")
             } catch let error as ClipboardError {
@@ -310,48 +326,52 @@ final class CaptureSessionService {
     /// - Returns: 保存的文件 URL
     /// - Throws: 保存失败时抛出错误
     func savePendingCapture(style: CapturePreviewStyle, annotations: [CaptureAnnotation]) {
-        guard state == .selectionCompleted, let pendingCaptureSource else {
+        guard state == .selectionCompleted, isExportingCapture == false, let pendingCaptureSource else {
             return
         }
 
+        isExportingCapture = true
+        invalidateNormalAsyncRequests()
         ocrPreviewWindowService.dismiss()
         aiAnalysisPreviewWindowService.dismiss()
-        Task {
+        translationResultPanelService.dismiss()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isExportingCapture = false }
             var temporaryFileURL: URL?
 
             do {
                 let selectionRect = pendingCaptureSource.selectionRect
-                let image = try await captureImageForPendingSource(pendingCaptureSource)
-                let exportedImage = try exportedImage(
+                let image = try await self.captureImageForPendingSource(pendingCaptureSource)
+                guard self.state == .selectionCompleted else { return }
+                let exportedImage = try self.exportedImage(
                     from: image,
                     style: style,
                     annotations: annotations,
                     previewSize: selectionRect.size
                 )
-                temporaryFileURL = try imageSaveService.saveTemporaryPNG(exportedImage)
-                let savedFileURL = try imageSaveService.moveImageToConfiguredDirectory(from: temporaryFileURL!)
+                temporaryFileURL = try self.imageSaveService.saveTemporaryPNG(exportedImage)
+                let savedFileURL = try self.imageSaveService.moveImageToConfiguredDirectory(from: temporaryFileURL!)
                 print("Save Success")
                 print("path: \(savedFileURL.path)")
-                await MainActor.run {
-                    toastService.showToast(message: AppText.screenshotSavedToast)
-                    overlayService.dismissOverlay()
-                }
-                clearPendingCapture()
-                transition(to: .idle)
+                self.toastService.showToast(message: AppText.screenshotSavedToast)
+                self.overlayService.dismissOverlay()
+                self.clearPendingCapture()
+                self.transition(to: .idle)
             } catch ScreenCaptureError.invalidSelection {
                 print("Capture skipped: invalid selection")
             } catch let error as ImageSaveError {
                 if let temporaryFileURL {
-                    cleanupTemporaryImage(at: temporaryFileURL)
+                    self.cleanupTemporaryImage(at: temporaryFileURL)
                 }
-                finishFailedSaveSession()
+                self.finishFailedSaveSession()
                 print("Save failed: \(error.localizedDescription)")
-                presentSaveAlertIfNeeded(for: error)
+                self.presentSaveAlertIfNeeded(for: error)
             } catch {
                 if let temporaryFileURL {
-                    cleanupTemporaryImage(at: temporaryFileURL)
+                    self.cleanupTemporaryImage(at: temporaryFileURL)
                 }
-                finishFailedSaveSession()
+                self.finishFailedSaveSession()
                 print("Save failed: \(error.localizedDescription)")
             }
         }
@@ -366,55 +386,68 @@ final class CaptureSessionService {
             return
         }
 
-        Task {
+        normalTranslateRequestID &+= 1
+        let requestID = normalTranslateRequestID
+        normalTranslateTask?.cancel()
+
+        normalTranslateTask = Task { @MainActor [weak self] in
+            guard let self else { return }
             do {
                 let selectionRect = pendingCaptureSource.selectionRect
-                let image = try await captureImageForPendingSource(pendingCaptureSource)
-
-                // Step 1: OCR
-                let ocrText = try ocrService.recognizeText(in: image)
-                let trimmedText = ocrText.trimmingCharacters(in: .whitespacesAndNewlines)
-
-                guard trimmedText.isEmpty == false else {
-                    await MainActor.run { [weak self] in
-                        guard let self else { return }
-                        translationResultPanelService.presentResult(
-                            sourceText: "",
-                            translatedText: AppLocalization.text("translate.empty_text"),
-                            selectionRect: selectionRect,
-                            onCopySource: { _ in },
-                            onCopyTarget: { _ in },
-                            onClose: { [weak self] in
-                                self?.translationResultPanelService.dismiss()
-                            }
-                        )
-                    }
+                let image = try await self.captureImageForPendingSource(pendingCaptureSource)
+                guard Task.isCancelled == false,
+                      self.normalTranslateRequestID == requestID,
+                      self.state == .selectionCompleted else {
                     return
                 }
 
-                // Step 2: 打开翻译窗口，翻译在 SwiftUI translationTask 中完成
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    translationResultPanelService.presentTranslating(
-                        sourceText: trimmedText,
+                // Step 1: OCR
+                let ocrText = try self.ocrService.recognizeText(in: image)
+                guard Task.isCancelled == false,
+                      self.normalTranslateRequestID == requestID,
+                      self.state == .selectionCompleted else {
+                    return
+                }
+                let trimmedText = ocrText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                guard trimmedText.isEmpty == false else {
+                    self.translationResultPanelService.presentResult(
+                        sourceText: "",
+                        translatedText: AppLocalization.text("translate.empty_text"),
                         selectionRect: selectionRect,
-                        onCopySource: { [weak self] text in
-                            self?.copyTranslationSourceText(text)
-                        },
-                        onCopyTarget: { [weak self] text in
-                            self?.copyTranslationTargetText(text)
-                        },
+                        onCopySource: { _ in },
+                        onCopyTarget: { _ in },
                         onClose: { [weak self] in
                             self?.translationResultPanelService.dismiss()
                         }
                     )
+                    return
                 }
+
+                // Step 2: 打开翻译窗口，翻译在 SwiftUI translationTask 中完成
+                self.translationResultPanelService.presentTranslating(
+                    sourceText: trimmedText,
+                    selectionRect: selectionRect,
+                    onCopySource: { [weak self] text in
+                        self?.copyTranslationSourceText(text)
+                    },
+                    onCopyTarget: { [weak self] text in
+                        self?.copyTranslationTargetText(text)
+                    },
+                    onClose: { [weak self] in
+                        self?.translationResultPanelService.dismiss()
+                    }
+                )
+            } catch is CancellationError {
+                return
             } catch {
-                print("Translation OCR failed: \(error.localizedDescription)")
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    toastService.showToast(message: AppText.ocrFailedToast)
+                guard Task.isCancelled == false,
+                      self.normalTranslateRequestID == requestID,
+                      self.state == .selectionCompleted else {
+                    return
                 }
+                print("Translation OCR failed: \(error.localizedDescription)")
+                self.toastService.showToast(message: AppText.ocrFailedToast)
             }
         }
     }
@@ -430,30 +463,48 @@ final class CaptureSessionService {
             return
         }
 
-        Task {
+        normalOCRRequestID &+= 1
+        let requestID = normalOCRRequestID
+        normalOCRTask?.cancel()
+
+        normalOCRTask = Task { @MainActor [weak self] in
+            guard let self else { return }
             do {
                 let selectionRect = pendingCaptureSource.selectionRect
-                let image = try await captureImageForPendingSource(pendingCaptureSource)
-                let text = try ocrService.recognizeText(in: image)
+                let image = try await self.captureImageForPendingSource(pendingCaptureSource)
+                guard Task.isCancelled == false,
+                      self.normalOCRRequestID == requestID,
+                      self.state == .selectionCompleted else {
+                    return
+                }
+                let text = try self.ocrService.recognizeText(in: image)
+                guard Task.isCancelled == false,
+                      self.normalOCRRequestID == requestID,
+                      self.state == .selectionCompleted else {
+                    return
+                }
                 print("OCR Success")
                 print("text: \(text)")
-                await MainActor.run {
-                    ocrPreviewWindowService.present(
-                        text: text,
-                        selectionRect: selectionRect,
-                        onCopy: { [weak self] in
-                            self?.copyOCRPreviewText(text)
-                        },
-                        onCancel: { [weak self] in
-                            self?.ocrPreviewWindowService.dismiss()
-                        }
-                    )
-                }
+                self.ocrPreviewWindowService.present(
+                    text: text,
+                    selectionRect: selectionRect,
+                    onCopy: { [weak self] in
+                        self?.copyOCRPreviewText(text)
+                    },
+                    onCancel: { [weak self] in
+                        self?.ocrPreviewWindowService.dismiss()
+                    }
+                )
+            } catch is CancellationError {
+                return
             } catch {
-                print("OCR failed: \(error.localizedDescription)")
-                await MainActor.run {
-                    toastService.showToast(message: AppText.ocrFailedToast)
+                guard Task.isCancelled == false,
+                      self.normalOCRRequestID == requestID,
+                      self.state == .selectionCompleted else {
+                    return
                 }
+                print("OCR failed: \(error.localizedDescription)")
+                self.toastService.showToast(message: AppText.ocrFailedToast)
             }
         }
     }
@@ -479,6 +530,9 @@ final class CaptureSessionService {
 
         pendingAIAnalysisMode = mode
         let selectionRect = pendingCaptureSource.selectionRect
+        let requestID = UUID()
+        normalAIRequestID = requestID
+        normalAITask?.cancel()
         isAIAnalysisInProgress = true
         overlayService.setAIButtonEnabled(false)
         ocrPreviewWindowService.dismiss()
@@ -486,39 +540,48 @@ final class CaptureSessionService {
             selectionRect: selectionRect,
             message: mode.loadingMessage,
             onClose: { [weak self] in
-                self?.aiAnalysisPreviewWindowService.dismiss()
+                guard let self else { return }
+                self.invalidateNormalAIRequest()
+                self.aiAnalysisPreviewWindowService.dismiss()
             }
         )
 
-        Task { [weak self] in
+        normalAITask = Task { [weak self] in
             guard let self else {
                 return
             }
 
-            await self.performAIAnalysis(for: pendingCaptureSource, mode: mode)
+            await self.performAIAnalysis(for: pendingCaptureSource, mode: mode, requestID: requestID)
         }
     }
 
     func pinPendingCapture(style: CapturePreviewStyle, annotations: [CaptureAnnotation]) {
-        guard state == .selectionCompleted, let pendingCaptureSource else {
+        guard state == .selectionCompleted, isExportingCapture == false, let pendingCaptureSource else {
             return
         }
 
+        isExportingCapture = true
+        invalidateNormalAsyncRequests()
         ocrPreviewWindowService.dismiss()
         aiAnalysisPreviewWindowService.dismiss()
-        Task { @MainActor in
+        translationResultPanelService.dismiss()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isExportingCapture = false }
+
             do {
                 let selectionRect = pendingCaptureSource.selectionRect
-                let exportedImage = try await prepareExportedImage(
+                let exportedImage = try await self.prepareExportedImage(
                     for: pendingCaptureSource,
                     style: style,
                     annotations: annotations
                 )
-                pinWindowService.presentPinnedImage(exportedImage, sourceRect: selectionRect)
+                guard self.state == .selectionCompleted else { return }
+                self.pinWindowService.presentPinnedImage(exportedImage, sourceRect: selectionRect)
                 print("Pin Success")
-                overlayService.dismissOverlay()
-                clearPendingCapture()
-                transition(to: .idle)
+                self.overlayService.dismissOverlay()
+                self.clearPendingCapture()
+                self.transition(to: .idle)
             } catch {
                 print("Pin failed: \(error.localizedDescription)")
             }
@@ -538,9 +601,13 @@ final class CaptureSessionService {
             return
         }
 
+        invalidateNormalAsyncRequests()
         ocrPreviewWindowService.dismiss()
         aiAnalysisPreviewWindowService.dismiss()
+        translationResultPanelService.dismiss()
         invalidateScrollingOCRRequest()
+        invalidateScrollingTranslateRequest()
+        scrollingSessionID = UUID()
         scrollingCaptureFrames.removeAll()
         scrollingCaptureResultImage = nil
         scrollingCaptureResultRevision = 0
@@ -622,6 +689,7 @@ final class CaptureSessionService {
                     self.cleanupTemporaryImage(at: temporaryFileURL)
                 }
                 print("Scrolling capture save failed: \(error.localizedDescription)")
+                self.finishScrollingCaptureSession()
                 self.presentSaveAlertIfNeeded(for: error)
             } catch {
                 if let temporaryFileURL {
@@ -706,52 +774,63 @@ final class CaptureSessionService {
             return
         }
 
-        Task {
+        let resultRevision = scrollingCaptureResultRevision
+        scrollingTranslateRequestID &+= 1
+        let requestID = scrollingTranslateRequestID
+        scrollingTranslateTask?.cancel()
+
+        scrollingTranslateTask = Task { @MainActor [weak self] in
+            guard let self else { return }
             do {
                 // Step 1: OCR
-                let ocrText = try ocrService.recognizeText(in: image)
+                let ocrText = try self.ocrService.recognizeText(in: image)
+                guard Task.isCancelled == false,
+                      self.isInScrollingCaptureMode,
+                      self.scrollingTranslateRequestID == requestID,
+                      self.scrollingCaptureResultRevision == resultRevision else {
+                    return
+                }
                 let trimmedText = ocrText.trimmingCharacters(in: .whitespacesAndNewlines)
 
                 guard trimmedText.isEmpty == false else {
-                    await MainActor.run { [weak self] in
-                        guard let self else { return }
-                        translationResultPanelService.presentResult(
-                            sourceText: "",
-                            translatedText: AppLocalization.text("translate.empty_text"),
-                            selectionRect: selectionRect,
-                            onCopySource: { _ in },
-                            onCopyTarget: { _ in },
-                            onClose: { [weak self] in
-                                self?.translationResultPanelService.dismiss()
-                            }
-                        )
-                    }
-                    return
-                }
-
-                // Step 2: 打开翻译窗口，翻译在 SwiftUI translationTask 中完成
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    translationResultPanelService.presentTranslating(
-                        sourceText: trimmedText,
+                    self.translationResultPanelService.presentResult(
+                        sourceText: "",
+                        translatedText: AppLocalization.text("translate.empty_text"),
                         selectionRect: selectionRect,
-                        onCopySource: { [weak self] text in
-                            self?.copyTranslationSourceText(text)
-                        },
-                        onCopyTarget: { [weak self] text in
-                            self?.copyTranslationTargetText(text)
-                        },
+                        onCopySource: { _ in },
+                        onCopyTarget: { _ in },
                         onClose: { [weak self] in
                             self?.translationResultPanelService.dismiss()
                         }
                     )
+                    return
                 }
+
+                // Step 2: 打开翻译窗口，翻译在 SwiftUI translationTask 中完成
+                self.translationResultPanelService.presentTranslating(
+                    sourceText: trimmedText,
+                    selectionRect: selectionRect,
+                    onCopySource: { [weak self] text in
+                        self?.copyTranslationSourceText(text)
+                    },
+                    onCopyTarget: { [weak self] text in
+                        self?.copyTranslationTargetText(text)
+                    },
+                    onClose: { [weak self] in
+                        self?.translationResultPanelService.dismiss()
+                    }
+                )
+            } catch is CancellationError {
+                return
             } catch {
-                print("Translation OCR failed: \(error.localizedDescription)")
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    toastService.showToast(message: AppText.ocrFailedToast)
+                guard Task.isCancelled == false,
+                      self.isInScrollingCaptureMode,
+                      self.scrollingTranslateRequestID == requestID,
+                      self.scrollingCaptureResultRevision == resultRevision else {
+                    return
                 }
+                print("Translation OCR failed: \(error.localizedDescription)")
+                self.toastService.showToast(message: AppText.ocrFailedToast)
             }
         }
     }
@@ -871,6 +950,11 @@ final class CaptureSessionService {
 
     private func clearPendingCapture() {
         print("[CaptureSession] closing translation window because screenshot session ended")
+        invalidateNormalAsyncRequests()
+        invalidateScrollingOCRRequest()
+        invalidateScrollingTranslateRequest()
+        invalidateScrollingAIRequest()
+        scrollingSessionID = UUID()
         translationResultPanelService.dismiss()
         pendingCaptureSource = nil
         pendingAIAnalysisMode = nil
@@ -882,9 +966,9 @@ final class CaptureSessionService {
         removeScrollingEventMonitor()
         scrollingAppendTask?.cancel()
         scrollingAppendTask = nil
-        invalidateScrollingOCRRequest()
         isInScrollingCaptureMode = false
         isAIAnalysisInProgress = false
+        isExportingCapture = false
     }
 
     private func screenContaining(_ rect: CGRect) -> NSScreen? {
@@ -963,7 +1047,8 @@ final class CaptureSessionService {
     @MainActor
     private func performAIAnalysis(
         for source: PendingCaptureSource,
-        mode: AIAnalysisMode
+        mode: AIAnalysisMode,
+        requestID: UUID
     ) async {
         let selectionRect = source.selectionRect
         let strategy = currentAITextInputStrategy()
@@ -972,14 +1057,25 @@ final class CaptureSessionService {
         print("[AI Analysis] strategy: \(strategy.logName)")
 
         defer {
-            isAIAnalysisInProgress = false
-            overlayService.setAIButtonEnabled(true)
+            if normalAIRequestID == requestID {
+                isAIAnalysisInProgress = false
+                overlayService.setAIButtonEnabled(true)
+            }
         }
 
         do {
             let image = try await captureImageForPendingSource(source)
+            guard shouldAcceptNormalAIResult(requestID: requestID) else {
+                return
+            }
             let text = try await resolveAIText(from: image, strategy: strategy)
+            guard shouldAcceptNormalAIResult(requestID: requestID) else {
+                return
+            }
             let result = try await aiAnalysisService.analyze(text: text, mode: mode)
+            guard shouldAcceptNormalAIResult(requestID: requestID) else {
+                return
+            }
 
             aiAnalysisPreviewWindowService.presentResult(
                 result: result,
@@ -1000,7 +1096,12 @@ final class CaptureSessionService {
                     self?.aiAnalysisPreviewWindowService.dismiss()
                 }
             )
+        } catch is CancellationError {
+            return
         } catch let error as OCRError {
+            guard shouldAcceptNormalAIResult(requestID: requestID) else {
+                return
+            }
             switch error {
             case .noTextRecognized, .emptyText:
                 print("[AI Analysis] Local OCR produced no useful text: \(error.localizedDescription)")
@@ -1021,6 +1122,9 @@ final class CaptureSessionService {
                 )
             }
         } catch let error as AIImageTextExtractionError {
+            guard shouldAcceptNormalAIResult(requestID: requestID) else {
+                return
+            }
             handleVisionAIExtractionError(
                 error,
                 selectionRect: selectionRect,
@@ -1030,6 +1134,9 @@ final class CaptureSessionService {
                 }
             )
         } catch let error as AIAnalysisError {
+            guard shouldAcceptNormalAIResult(requestID: requestID) else {
+                return
+            }
             switch error {
             case .emptyInput, .lowQualityOutput:
                 print("[AI Analysis] Interface structure produced no useful content: \(error.localizedDescription)")
@@ -1050,6 +1157,9 @@ final class CaptureSessionService {
                 )
             }
         } catch {
+            guard shouldAcceptNormalAIResult(requestID: requestID) else {
+                return
+            }
             toastService.showToast(message: AppText.aiFailedToast)
             aiAnalysisPreviewWindowService.presentError(
                 title: AppText.aiResultError,
@@ -1063,6 +1173,31 @@ final class CaptureSessionService {
                 }
             )
         }
+    }
+
+    private func shouldAcceptNormalAIResult(requestID: UUID) -> Bool {
+        Task.isCancelled == false
+            && state == .selectionCompleted
+            && isInScrollingCaptureMode == false
+            && normalAIRequestID == requestID
+    }
+
+    private func invalidateNormalAIRequest() {
+        normalAIRequestID = UUID()
+        normalAITask?.cancel()
+        normalAITask = nil
+        isAIAnalysisInProgress = false
+        overlayService.setAIButtonEnabled(true)
+    }
+
+    private func invalidateNormalAsyncRequests() {
+        normalOCRRequestID &+= 1
+        normalOCRTask?.cancel()
+        normalOCRTask = nil
+        normalTranslateRequestID &+= 1
+        normalTranslateTask?.cancel()
+        normalTranslateTask = nil
+        invalidateNormalAIRequest()
     }
 
     private func resolveAIText(
@@ -1109,7 +1244,8 @@ final class CaptureSessionService {
 
     @MainActor
     private func retryAIAnalysis() {
-        guard let pendingCaptureSource,
+        guard state == .selectionCompleted,
+              let pendingCaptureSource,
               let pendingAIAnalysisMode else {
             return
         }
@@ -1119,22 +1255,31 @@ final class CaptureSessionService {
             return
         }
 
+        let requestID = UUID()
+        normalAIRequestID = requestID
+        normalAITask?.cancel()
         isAIAnalysisInProgress = true
         overlayService.setAIButtonEnabled(false)
         aiAnalysisPreviewWindowService.presentLoading(
             selectionRect: pendingSelectionRect,
             message: pendingAIAnalysisMode.loadingMessage,
             onClose: { [weak self] in
-                self?.aiAnalysisPreviewWindowService.dismiss()
+                guard let self else { return }
+                self.invalidateNormalAIRequest()
+                self.aiAnalysisPreviewWindowService.dismiss()
             }
         )
 
-        Task { [weak self] in
+        normalAITask = Task { [weak self] in
             guard let self else {
                 return
             }
 
-            await self.performAIAnalysis(for: pendingCaptureSource, mode: pendingAIAnalysisMode)
+            await self.performAIAnalysis(
+                for: pendingCaptureSource,
+                mode: pendingAIAnalysisMode,
+                requestID: requestID
+            )
         }
     }
 
@@ -1415,6 +1560,10 @@ final class CaptureSessionService {
 
     @MainActor
     func handleMissingAIKeyForNormalCapture() {
+        invalidateNormalAsyncRequests()
+        ocrPreviewWindowService.dismiss()
+        aiAnalysisPreviewWindowService.dismiss()
+        translationResultPanelService.dismiss()
         overlayService.hideActiveOverlay()
         let shouldOpenSettings = presentAIKeyRequiredAlert()
         if shouldOpenSettings {
@@ -1427,8 +1576,15 @@ final class CaptureSessionService {
 
     @MainActor
     func handleMissingAIKeyForScrollingCapture() {
+        invalidateScrollingOCRRequest()
+        invalidateScrollingTranslateRequest()
+        invalidateScrollingAIRequest()
+        ocrPreviewWindowService.dismiss()
+        aiAnalysisPreviewWindowService.dismiss()
+        translationResultPanelService.dismiss()
         overlayService.hideActiveOverlay()
         scrollingCapturePanelService.hidePanelTemporarily()
+        scrollingCapturePreviewWindowService.hidePreviewTemporarily()
         let shouldOpenSettings = presentAIKeyRequiredAlert()
         if shouldOpenSettings {
             cancelSession()
@@ -1436,6 +1592,7 @@ final class CaptureSessionService {
         } else {
             overlayService.enterLongCaptureGuideMode()
             scrollingCapturePanelService.restorePanelAfterTemporaryHide()
+            scrollingCapturePreviewWindowService.restorePreviewAfterTemporaryHide()
         }
     }
 
@@ -1491,10 +1648,13 @@ final class CaptureSessionService {
     @MainActor
     private func failScrollingCapture(message: String, error: Error) {
         print("\(message): \(error.localizedDescription)")
+        scrollingSessionID = UUID()
         invalidateScrollingOCRRequest()
+        invalidateScrollingTranslateRequest()
         scrollingAIRequestID = UUID()
         ocrPreviewWindowService.dismiss()
         aiAnalysisPreviewWindowService.dismiss()
+        translationResultPanelService.dismiss()
         scrollingCapturePanelService.dismissPanel()
         scrollingCapturePreviewWindowService.dismissPreview()
         scrollingCaptureFrames.removeAll()
@@ -1605,6 +1765,12 @@ final class CaptureSessionService {
         scrollingAIRequestID = UUID()
     }
 
+    private func invalidateScrollingTranslateRequest() {
+        scrollingTranslateRequestID &+= 1
+        scrollingTranslateTask?.cancel()
+        scrollingTranslateTask = nil
+    }
+
     private func captureInitialScrollingFrame(for selectionRect: CGRect) {
         appendScrollingCaptureFrameIfNeeded(for: selectionRect, requiresVisualChange: false)
     }
@@ -1613,10 +1779,11 @@ final class CaptureSessionService {
         for selectionRect: CGRect,
         requiresVisualChange: Bool = true
     ) {
-        guard isAppendingScrollingFrame == false else {
+        guard isInScrollingCaptureMode, isAppendingScrollingFrame == false else {
             return
         }
 
+        let sessionID = scrollingSessionID
         isAppendingScrollingFrame = true
 
         Task { @MainActor [weak self] in
@@ -1625,11 +1792,16 @@ final class CaptureSessionService {
             }
 
             defer {
-                self.isAppendingScrollingFrame = false
+                if self.scrollingSessionID == sessionID {
+                    self.isAppendingScrollingFrame = false
+                }
             }
 
             do {
                 let frame = try await self.screenCaptureService.captureImageExcludingCurrentApplication(in: selectionRect)
+                guard self.isInScrollingCaptureMode, self.scrollingSessionID == sessionID else {
+                    return
+                }
 
                 if requiresVisualChange,
                    let previousFrame = self.scrollingCaptureFrames.last,
@@ -1659,7 +1831,7 @@ final class CaptureSessionService {
                 return
             }
 
-            DispatchQueue.main.sync {
+            DispatchQueue.main.async {
                 self.handleScrollingEvent(event, selectionRect: selectionRect)
             }
         }
@@ -1683,7 +1855,9 @@ final class CaptureSessionService {
         }
 
         invalidateScrollingAIRequest()
+        invalidateScrollingTranslateRequest()
         aiAnalysisPreviewWindowService.dismiss()
+        translationResultPanelService.dismiss()
         scheduleScrollingAppend(for: selectionRect)
     }
 
@@ -1713,11 +1887,13 @@ final class CaptureSessionService {
     private func rebuildScrollingCaptureResult(for selectionRect: CGRect) throws {
         let image = try scrollingCaptureService.buildCurrentPreviewImage(from: scrollingCaptureFrames)
         invalidateScrollingOCRRequest()
+        invalidateScrollingTranslateRequest()
         invalidateScrollingAIRequest()
         scrollingCaptureResultImage = image
         scrollingCaptureResultRevision &+= 1
         ocrPreviewWindowService.dismiss()
         aiAnalysisPreviewWindowService.dismiss()
+        translationResultPanelService.dismiss()
         scrollingCapturePreviewWindowService.presentOrUpdatePreview(
             image: image,
             selectionRect: selectionRect,
@@ -1841,6 +2017,7 @@ final class CaptureSessionService {
         for annotation in annotations {
             switch annotation {
             case let .rectangle(rect, props):
+                context.saveGState()
                 let standardizedRect = rect.standardized
                 let color = props.color.toNSColor().withAlphaComponent(props.opacity).cgColor
 
@@ -1861,10 +2038,13 @@ final class CaptureSessionService {
                     context.setLineWidth(props.lineWidth)
                     context.strokePath()
                 }
+                context.restoreGState()
             case let .ellipse(rect, props):
+                context.saveGState()
                 context.setStrokeColor(props.color.toNSColor().withAlphaComponent(props.opacity).cgColor)
                 context.setLineWidth(props.lineWidth)
                 context.strokeEllipse(in: rect.standardized)
+                context.restoreGState()
             case let .line(start, end, props):
                 drawLine(from: start, to: end, properties: props, in: context)
             case let .arrow(start, end, props):
@@ -1886,6 +2066,9 @@ final class CaptureSessionService {
                 if props.mode == .singleColor {
                     context.saveGState()
                     context.setStrokeColor(props.color.toNSColor().withAlphaComponent(props.opacity).cgColor)
+                    context.setLineWidth(props.lineWidth)
+                    context.setLineCap(.round)
+                    context.setLineJoin(.round)
                     context.addPath(path.cgPath)
                     context.strokePath()
                     context.restoreGState()
@@ -2043,7 +2226,10 @@ final class CaptureSessionService {
         previewSize: CGSize,
         in context: CGContext
     ) {
-        let clipBounds = path.bounds.insetBy(dx: -20, dy: -20)
+        let padding = max(20, path.lineWidth / 2 + 4)
+        let clipBounds = path.bounds
+            .insetBy(dx: -padding, dy: -padding)
+            .intersection(CGRect(origin: .zero, size: previewSize))
         guard clipBounds.width > 0, clipBounds.height > 0 else {
             return
         }
@@ -2079,6 +2265,10 @@ final class CaptureSessionService {
 
         context.saveGState()
         context.addPath(path.cgPath)
+        context.setLineWidth(path.lineWidth)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        context.replacePathWithStrokedPath()
         context.clip()
         context.draw(outputCGImage, in: clipBounds)
         context.restoreGState()

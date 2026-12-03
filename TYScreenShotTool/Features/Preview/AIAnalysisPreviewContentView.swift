@@ -16,8 +16,9 @@ enum AIAnalysisPreviewContent {
 
 @MainActor
 final class AIAnalysisPreviewContentView: NSView {
-    private let titleLabel = NSTextField(labelWithString: "")
+    private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let scrollView = NSScrollView()
+    private let documentView = AIAnalysisFlippedDocumentView()
     private let bodyStack = NSStackView()
     private let copyAllButton = NSButton(title: "", target: nil, action: nil)
     private let secondaryButton = NSButton(title: "", target: nil, action: nil)
@@ -33,6 +34,7 @@ final class AIAnalysisPreviewContentView: NSView {
 
     private var currentContent: AIAnalysisPreviewContent = .loading(message: "")
     private var hasSecondary: Bool = false
+    private var lastArrangedNarrow: Bool?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -54,6 +56,14 @@ final class AIAnalysisPreviewContentView: NSView {
         retryButton.action = #selector(handleRetry)
         closeButton.target = self
         closeButton.action = #selector(handleClose)
+    }
+
+    override func layout() {
+        super.layout()
+        let narrow = bounds.width < 340
+        if lastArrangedNarrow != narrow {
+            arrangeButtons()
+        }
     }
 
     func configure(
@@ -80,6 +90,10 @@ final class AIAnalysisPreviewContentView: NSView {
             secondaryButton.isHidden = true
         }
 
+        let canCopyAll = onCopyAll != nil
+        copyAllButton.isHidden = !canCopyAll
+        copyAllButton.isEnabled = canCopyAll
+
         rebuildBody()
         arrangeButtons()
     }
@@ -95,15 +109,25 @@ final class AIAnalysisPreviewContentView: NSView {
 private extension AIAnalysisPreviewContentView {
     func buildLayout() {
         titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
-
-        bodyStack.translatesAutoresizingMaskIntoConstraints = false
-        bodyStack.orientation = .vertical
-        bodyStack.spacing = 12
-        bodyStack.alignment = .leading
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
-        scrollView.documentView = bodyStack
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.documentView = documentView
+
+        documentView.snp.makeConstraints { make in
+            make.top.leading.trailing.equalTo(scrollView.contentView)
+        }
+
+        bodyStack.orientation = .vertical
+        bodyStack.spacing = 12
+        bodyStack.alignment = .leading
+        documentView.addSubview(bodyStack)
+        bodyStack.snp.makeConstraints { make in
+            make.edges.equalToSuperview()
+        }
 
         topButtonRow.orientation = .horizontal
         topButtonRow.spacing = 10
@@ -127,52 +151,65 @@ private extension AIAnalysisPreviewContentView {
         }
         topButtonRow.snp.makeConstraints { make in
             make.top.equalTo(scrollView.snp.bottom).offset(8)
+            make.leading.greaterThanOrEqualToSuperview().inset(16)
             make.trailing.equalToSuperview().inset(16)
         }
         bottomButtonRow.snp.makeConstraints { make in
             make.top.equalTo(topButtonRow.snp.bottom).offset(6)
+            make.leading.greaterThanOrEqualToSuperview().inset(16)
             make.trailing.bottom.equalToSuperview().inset(16)
         }
     }
 
+    func makeWrappingLabel(
+        _ text: String,
+        font: NSFont,
+        color: NSColor = .labelColor
+    ) -> NSTextField {
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = font
+        label.textColor = color
+        label.cell?.wraps = true
+        label.lineBreakMode = .byWordWrapping
+        label.maximumNumberOfLines = 0
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return label
+    }
+
     func rebuildBody() {
         bodyStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        var arrangedLabels: [NSTextField] = []
 
         switch currentContent {
         case let .loading(message):
-            let label = NSTextField(labelWithString: message)
-            label.font = .systemFont(ofSize: 13, weight: .medium)
-            label.textColor = .secondaryLabelColor
+            let label = makeWrappingLabel(message, font: .systemFont(ofSize: 13, weight: .medium), color: .secondaryLabelColor)
             bodyStack.addArrangedSubview(label)
+            arrangedLabels.append(label)
 
         case let .error(title, message):
-            let titleField = NSTextField(labelWithString: title)
-            titleField.font = .systemFont(ofSize: 13, weight: .medium)
-            titleField.textColor = .secondaryLabelColor
-
-            let messageField = NSTextField(labelWithString: message)
-            messageField.font = .systemFont(ofSize: 13)
-            messageField.maximumNumberOfLines = 0
-
+            let titleField = makeWrappingLabel(title, font: .systemFont(ofSize: 13, weight: .medium), color: .secondaryLabelColor)
+            let messageField = makeWrappingLabel(message, font: .systemFont(ofSize: 13))
             bodyStack.addArrangedSubview(titleField)
             bodyStack.addArrangedSubview(messageField)
+            arrangedLabels.append(contentsOf: [titleField, messageField])
 
         case let .result(result):
-            let statusLabel = NSTextField(labelWithString: result.statusTitle)
-            statusLabel.font = .systemFont(ofSize: 12, weight: .medium)
-            statusLabel.textColor = .secondaryLabelColor
+            let statusLabel = makeWrappingLabel(result.statusTitle, font: .systemFont(ofSize: 12, weight: .medium), color: .secondaryLabelColor)
             bodyStack.addArrangedSubview(statusLabel)
+            arrangedLabels.append(statusLabel)
 
             for section in result.sections {
-                let sectionTitle = NSTextField(labelWithString: section.title)
-                sectionTitle.font = .systemFont(ofSize: 13, weight: .semibold)
-
-                let sectionContent = NSTextField(labelWithString: section.content)
-                sectionContent.font = .systemFont(ofSize: 13)
-                sectionContent.maximumNumberOfLines = 0
-
+                let sectionTitle = makeWrappingLabel(section.title, font: .systemFont(ofSize: 13, weight: .semibold))
+                let sectionContent = makeWrappingLabel(section.content, font: .systemFont(ofSize: 13))
                 bodyStack.addArrangedSubview(sectionTitle)
                 bodyStack.addArrangedSubview(sectionContent)
+                arrangedLabels.append(contentsOf: [sectionTitle, sectionContent])
+            }
+        }
+
+        for label in arrangedLabels {
+            label.snp.makeConstraints { make in
+                make.width.equalTo(bodyStack)
             }
         }
     }
@@ -182,13 +219,18 @@ private extension AIAnalysisPreviewContentView {
         bottomButtonRow.setViews([], in: .trailing)
 
         let narrow = bounds.width < 340
+        lastArrangedNarrow = narrow
+        let showCopyAll = onCopyAll != nil
 
         if narrow {
-            if hasSecondary {
-                topButtonRow.setViews([copyAllButton, secondaryButton], in: .trailing)
-            } else {
-                topButtonRow.setViews([copyAllButton], in: .trailing)
+            var topViews: [NSView] = []
+            if showCopyAll {
+                topViews.append(copyAllButton)
             }
+            if hasSecondary {
+                topViews.append(secondaryButton)
+            }
+            topButtonRow.setViews(topViews, in: .trailing)
 
             var bottomViews: [NSView] = []
             if onRetry != nil {
@@ -198,10 +240,11 @@ private extension AIAnalysisPreviewContentView {
             bottomButtonRow.setViews(bottomViews, in: .trailing)
         } else {
             var allButtons: [NSView] = []
-            if hasSecondary {
-                allButtons.append(contentsOf: [copyAllButton, secondaryButton])
-            } else {
+            if showCopyAll {
                 allButtons.append(copyAllButton)
+            }
+            if hasSecondary {
+                allButtons.append(secondaryButton)
             }
             if onRetry != nil {
                 allButtons.append(retryButton)
@@ -209,5 +252,11 @@ private extension AIAnalysisPreviewContentView {
             allButtons.append(closeButton)
             topButtonRow.setViews(allButtons, in: .trailing)
         }
+    }
+}
+
+private final class AIAnalysisFlippedDocumentView: NSView {
+    override var isFlipped: Bool {
+        true
     }
 }

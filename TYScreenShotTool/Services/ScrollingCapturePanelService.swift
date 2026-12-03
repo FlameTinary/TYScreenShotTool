@@ -56,8 +56,10 @@ final class ScrollingCapturePanelService {
 
         if panelInstance.contentView !== containerView {
             panelInstance.contentView = containerView
+        }
+        if contentView.superview !== containerView {
             containerView.addSubview(contentView)
-            contentView.snp.makeConstraints { make in
+            contentView.snp.remakeConstraints { make in
                 make.edges.equalToSuperview()
             }
         }
@@ -149,10 +151,7 @@ final class ScrollingCapturePanelService {
     private func measuredPanelFrameSize(for panel: NSPanel, selectionRect: CGRect, on screen: NSScreen) -> CGSize {
         let frame = screen.visibleFrame
         let horizontalPadding: CGFloat = 48
-        let availableWidth = min(
-            selectionRect.midX - frame.minX - horizontalPadding,
-            frame.maxX - selectionRect.midX - horizontalPadding
-        ) * 2
+        let availableWidth = max(frame.width - horizontalPadding, 140)
 
         let buttonSize: CGFloat = 30
         let spacing: CGFloat = 10

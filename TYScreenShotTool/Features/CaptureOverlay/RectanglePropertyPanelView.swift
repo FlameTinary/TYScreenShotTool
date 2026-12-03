@@ -267,8 +267,10 @@ final class RectanglePropertyPanelView: NSVisualEffectView {
         row.addArrangedSubview(label)
         row.addArrangedSubview(content)
 
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
         label.snp.makeConstraints { make in
-            make.width.equalTo(labelWidth)
+            make.width.greaterThanOrEqualTo(labelWidth)
         }
         content.snp.makeConstraints { make in
             make.height.greaterThanOrEqualTo(8)
@@ -299,8 +301,10 @@ final class RectanglePropertyPanelView: NSVisualEffectView {
         row.addArrangedSubview(slider)
         row.addArrangedSubview(valueLabel)
 
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
         label.snp.makeConstraints { make in
-            make.width.equalTo(44)
+            make.width.greaterThanOrEqualTo(44)
         }
         valueLabel.snp.makeConstraints { make in
             make.width.equalTo(36)
@@ -342,8 +346,10 @@ final class RectanglePropertyPanelView: NSVisualEffectView {
         colorGrid.yPlacement = .center
         container.addSubview(colorGrid)
 
+        colorTitleLabel.setContentHuggingPriority(.required, for: .horizontal)
+        colorTitleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         colorTitleLabel.snp.makeConstraints { make in
-            make.width.equalTo(22)
+            make.width.greaterThanOrEqualTo(22)
             make.leading.top.equalToSuperview()
         }
 
