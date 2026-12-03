@@ -15,21 +15,21 @@ final class HotKeyRecorderTextField: NSTextField {
     var onCommit: (() -> Void)?
     var onCancel: (() -> Void)?
 
-    private var currentModifiers: UInt32 = 0
     private var currentCandidate: ScreenshotHotKey?
     nonisolated(unsafe) private var outsideClickMonitor: Any?
     nonisolated(unsafe) private var keyEventMonitor: Any?
+    nonisolated(unsafe) private var windowResignKeyObserver: NSObjectProtocol?
 
     var isRecordingHotKey = false {
         didSet {
             if isRecordingHotKey && oldValue == false {
-                currentModifiers = 0
                 currentCandidate = nil
                 stringValue = ""
             }
             updateAppearance()
             updateOutsideClickMonitor()
             updateKeyEventMonitor()
+            updateWindowResignKeyObserver()
         }
     }
 
@@ -56,6 +56,14 @@ final class HotKeyRecorderTextField: NSTextField {
         if let keyEventMonitor {
             NSEvent.removeMonitor(keyEventMonitor)
         }
+        if let windowResignKeyObserver {
+            NotificationCenter.default.removeObserver(windowResignKeyObserver)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
     }
 
     @available(*, unavailable)
@@ -140,7 +148,6 @@ final class HotKeyRecorderTextField: NSTextField {
             return
         }
 
-        currentModifiers = event.carbonModifiers
         if currentCandidate == nil {
             stringValue = event.modifierSymbolsDisplayName
             onCandidateChanged?(nil)
@@ -148,23 +155,32 @@ final class HotKeyRecorderTextField: NSTextField {
     }
 
     func resetRecordingState(displayedValue: String) {
-        currentModifiers = 0
         currentCandidate = nil
         stringValue = displayedValue
         isRecordingHotKey = false
     }
 
     private func updateAppearance() {
-        let borderColor = isRecordingHotKey
-            ? NSColor.systemBlue.withAlphaComponent(0.55)
-            : NSColor.separatorColor.withAlphaComponent(0.9)
-        let fillColor = isRecordingHotKey
-            ? NSColor.systemBlue.withAlphaComponent(0.08)
-            : NSColor.textBackgroundColor
+        let isRecording = isRecordingHotKey
+        var resolvedBorderCGColor: CGColor?
+        var resolvedFillColor = NSColor.textBackgroundColor
+        var resolvedFillCGColor: CGColor?
 
-        layer?.borderColor = borderColor.cgColor
-        layer?.backgroundColor = fillColor.cgColor
-        backgroundColor = fillColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let borderColor = isRecording
+                ? NSColor.systemBlue.withAlphaComponent(0.55)
+                : NSColor.separatorColor.withAlphaComponent(0.9)
+            let fillColor = isRecording
+                ? NSColor.systemBlue.withAlphaComponent(0.08)
+                : NSColor.textBackgroundColor
+            resolvedBorderCGColor = borderColor.cgColor
+            resolvedFillCGColor = fillColor.cgColor
+            resolvedFillColor = fillColor
+        }
+
+        layer?.borderColor = resolvedBorderCGColor
+        layer?.backgroundColor = resolvedFillCGColor
+        backgroundColor = resolvedFillColor
     }
 
     private func updateOutsideClickMonitor() {
@@ -217,6 +233,24 @@ final class HotKeyRecorderTextField: NSTextField {
         } else if isRecordingHotKey == false, let keyEventMonitor {
             NSEvent.removeMonitor(keyEventMonitor)
             self.keyEventMonitor = nil
+        }
+    }
+
+    private func updateWindowResignKeyObserver() {
+        if isRecordingHotKey, windowResignKeyObserver == nil, let window {
+            windowResignKeyObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isRecordingHotKey else { return }
+                    self.onCancel?()
+                }
+            }
+        } else if isRecordingHotKey == false, let windowResignKeyObserver {
+            NotificationCenter.default.removeObserver(windowResignKeyObserver)
+            self.windowResignKeyObserver = nil
         }
     }
 }

@@ -30,7 +30,8 @@ final class SettingsOpenCoordinator {
             return
         }
 
-        if settingsWindowController == nil {
+        let isNewlyCreated = settingsWindowController == nil
+        if isNewlyCreated {
             settingsWindowController = SettingsWindowController(
                 contentViewController: settingsViewController
             )
@@ -39,7 +40,9 @@ final class SettingsOpenCoordinator {
             settingsWindowController?.window?.title = AppLocalization.text("window.settings.title")
         }
 
-        if settingsViewController.isViewLoaded {
+        if !isNewlyCreated,
+           settingsViewController.isViewLoaded,
+           settingsWindowController?.window?.isVisible != true {
             settingsViewController.reloadValues()
         }
 

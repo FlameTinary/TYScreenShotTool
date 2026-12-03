@@ -86,6 +86,10 @@ final class AIAnalysisService {
             let (data, response) = try await session.data(for: request)
             try validateHTTPResponse(response, data: data)
             return try parseAnalysisResult(from: data, mode: mode, primaryWireFormat: wireFormat)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw CancellationError()
         } catch let error as AIAnalysisError {
             throw error
         } catch let error as DecodingError {
@@ -460,7 +464,9 @@ final class AIAnalysisService {
         }
 
         guard 200 ..< 300 ~= httpResponse.statusCode else {
-            let message = String(data: data, encoding: .utf8) ?? AppText.aiUnknownServerError
+            let bodyMessage = (String(data: data, encoding: .utf8) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let message = bodyMessage.isEmpty ? "HTTP \(httpResponse.statusCode)" : bodyMessage
             throw AIAnalysisError.requestFailed(message)
         }
     }
@@ -814,8 +820,9 @@ final class AIAnalysisService {
             AppText.interfaceImplementationTitle,
         ]
 
+        let normalizedText = text.replacingOccurrences(of: "**", with: "")
         return headings.allSatisfy { heading in
-            text.contains("\(heading)：") || text.contains("\(heading):")
+            normalizedText.contains("\(heading)：") || normalizedText.contains("\(heading):")
         }
     }
 

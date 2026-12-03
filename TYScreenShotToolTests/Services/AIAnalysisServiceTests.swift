@@ -234,6 +234,90 @@ final class AIAnalysisServiceTests: XCTestCase {
         XCTAssertEqual(models, ["deepseek-flash", "deepseek-v4-pro"])
     }
 
+    func test_analyze_empty401Body_reportsHTTPStatusCode() async {
+        userDefaults.set(AIProvider.deepSeek.rawValue, forKey: AppSettings.aiAnalysisProviderKey)
+        userDefaults.set("sk-key-12", forKey: AppSettings.aiAnalysisAPIKeyKey)
+
+        AIStubURLProtocol.handler = { _ in
+            (401, Data())
+        }
+
+        let service = AIAnalysisService(session: session, userDefaults: userDefaults)
+        do {
+            _ = try await service.analyze(text: "Error", mode: .developerError)
+            XCTFail("Expected requestFailed")
+        } catch let AIAnalysisError.requestFailed(reason) {
+            XCTAssertEqual(reason, "HTTP 401")
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func test_analyze_urlCancelledError_rethrowsCancellationError() async {
+        userDefaults.set(AIProvider.deepSeek.rawValue, forKey: AppSettings.aiAnalysisProviderKey)
+        userDefaults.set("sk-key-12", forKey: AppSettings.aiAnalysisAPIKeyKey)
+
+        AIStubURLProtocol.handler = { _ in
+            throw URLError(.cancelled)
+        }
+
+        let service = AIAnalysisService(session: session, userDefaults: userDefaults)
+        do {
+            _ = try await service.analyze(text: "Error", mode: .developerError)
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+            // Expected
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+    }
+
+    func test_analyze_interfaceStructure_acceptsBoldMarkdownHeadings() async throws {
+        userDefaults.set(AIProvider.deepSeek.rawValue, forKey: AppSettings.aiAnalysisProviderKey)
+        userDefaults.set("sk-key-12", forKey: AppSettings.aiAnalysisAPIKeyKey)
+
+        AIStubURLProtocol.handler = { _ in
+            let text = """
+            **界面结构**：
+            **组件识别**：按钮、输入框
+            **结构层级**：垂直布局
+            **视觉特征**：毛玻璃卡片
+            **交互语义**：点击保存
+            **实现提示**：使用 NSStackView
+            """
+            let responseDict: [String: Any] = [
+                "choices": [
+                    ["message": ["content": text]]
+                ]
+            ]
+            let data = try JSONSerialization.data(withJSONObject: responseDict)
+            return (200, data)
+        }
+
+        let service = AIAnalysisService(session: session, userDefaults: userDefaults)
+        let result = try await service.analyze(text: "Save Settings", mode: .interfaceStructure)
+        XCTAssertFalse(result.sections.isEmpty)
+    }
+
+    func test_scrollingCaptureService_identicalFramesHaveNoVisualChange() throws {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let context = CGContext(
+            data: nil,
+            width: 120,
+            height: 120,
+            bitsPerComponent: 8,
+            bytesPerRow: 120 * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        context.setFillColor(red: 0.9, green: 0.9, blue: 0.9, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 120, height: 120))
+        let image = context.makeImage()!
+
+        let scrollingService = ScrollingCaptureService()
+        XCTAssertFalse(try scrollingService.hasVisualChange(between: image, and: image))
+    }
+
     private static func bodyData(from request: URLRequest) -> Data? {
         if let body = request.httpBody {
             return body

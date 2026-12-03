@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuBarController: MenuBarController?
 
     func applicationDidFinishLaunching(_ aNotification: Notification) {
+        installMainMenu()
         AppThemeCoordinator.shared.applyCurrentAppearance()
 
         let overlayService = CaptureOverlayService()
@@ -50,79 +51,79 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             aiAnalysisPreviewWindowService: aiAnalysisPreviewWindowService
         )
 
-        overlayService.onCancel = {
-            sessionService.cancelSession()
+        overlayService.onCancel = { [weak sessionService] in
+            sessionService?.cancelSession()
         }
-        overlayService.onDragStarted = {
-            sessionService.beginDragging()
+        overlayService.onDragStarted = { [weak sessionService] in
+            sessionService?.beginDragging()
         }
-        overlayService.onSelectionCompleted = { rect in
-            sessionService.completeSelection(rect)
+        overlayService.onSelectionCompleted = { [weak sessionService] rect in
+            sessionService?.completeSelection(rect)
         }
-        overlayService.onWindowSelectionConfirmed = { candidate in
-            sessionService.confirmWindowSelection(candidate)
+        overlayService.onWindowSelectionConfirmed = { [weak sessionService] candidate in
+            sessionService?.confirmWindowSelection(candidate)
         }
         overlayService.windowCandidateProvider = { screenPoint in
             windowSelectionService.candidateWindow(at: screenPoint)
         }
-        overlayService.onPreviewSelectionChanged = { rect in
-            sessionService.updatePendingSelection(rect)
+        overlayService.onPreviewSelectionChanged = { [weak sessionService] rect in
+            sessionService?.updatePendingSelection(rect)
         }
-        overlayService.onCopyRequested = { style, annotations in
-            sessionService.copyPendingCapture(style: style, annotations: annotations)
+        overlayService.onCopyRequested = { [weak sessionService] style, annotations in
+            sessionService?.copyPendingCapture(style: style, annotations: annotations)
         }
-        overlayService.onSaveRequested = { style, annotations in
-            sessionService.savePendingCapture(style: style, annotations: annotations)
+        overlayService.onSaveRequested = { [weak sessionService] style, annotations in
+            sessionService?.savePendingCapture(style: style, annotations: annotations)
         }
-        overlayService.onOCRRequested = { style, annotations in
-            sessionService.ocrPendingCapture(style: style, annotations: annotations)
+        overlayService.onOCRRequested = { [weak sessionService] style, annotations in
+            sessionService?.ocrPendingCapture(style: style, annotations: annotations)
         }
-        overlayService.onTranslateRequested = { style, annotations in
-            sessionService.translatePendingCapture(style: style, annotations: annotations)
+        overlayService.onTranslateRequested = { [weak sessionService] style, annotations in
+            sessionService?.translatePendingCapture(style: style, annotations: annotations)
         }
-        overlayService.onAIRequested = { mode, style, annotations in
-            sessionService.analyzePendingCapture(
+        overlayService.onAIRequested = { [weak sessionService] mode, style, annotations in
+            sessionService?.analyzePendingCapture(
                 mode: mode,
                 style: style,
                 annotations: annotations
             )
         }
-        overlayService.onAIKeyMissingRequested = {
-            sessionService.handleMissingAIKeyForNormalCapture()
+        overlayService.onAIKeyMissingRequested = { [weak sessionService] in
+            sessionService?.handleMissingAIKeyForNormalCapture()
         }
-        overlayService.onPinRequested = { style, annotations in
-            sessionService.pinPendingCapture(style: style, annotations: annotations)
+        overlayService.onPinRequested = { [weak sessionService] style, annotations in
+            sessionService?.pinPendingCapture(style: style, annotations: annotations)
         }
-        overlayService.onLongCaptureRequested = { annotations in
-            sessionService.startScrollingCapture(annotations: annotations)
+        overlayService.onLongCaptureRequested = { [weak sessionService] annotations in
+            sessionService?.startScrollingCapture(annotations: annotations)
         }
-        scrollingCapturePanelService.onCancelRequested = {
-            sessionService.cancelSession()
+        scrollingCapturePanelService.onCancelRequested = { [weak sessionService] in
+            sessionService?.cancelSession()
         }
-        scrollingCapturePanelService.onCopyRequested = {
-            sessionService.copyScrollingCaptureResult()
+        scrollingCapturePanelService.onCopyRequested = { [weak sessionService] in
+            sessionService?.copyScrollingCaptureResult()
         }
-        scrollingCapturePanelService.onOCRRequested = {
-            sessionService.ocrScrollingCaptureResult()
+        scrollingCapturePanelService.onOCRRequested = { [weak sessionService] in
+            sessionService?.ocrScrollingCaptureResult()
         }
-        scrollingCapturePanelService.onTranslateRequested = {
-            sessionService.translateScrollingCaptureResult()
+        scrollingCapturePanelService.onTranslateRequested = { [weak sessionService] in
+            sessionService?.translateScrollingCaptureResult()
         }
-        scrollingCapturePanelService.onAIRequested = { mode in
-            sessionService.analyzeScrollingCaptureResult(mode: mode)
+        scrollingCapturePanelService.onAIRequested = { [weak sessionService] mode in
+            sessionService?.analyzeScrollingCaptureResult(mode: mode)
         }
-        scrollingCapturePanelService.onAIKeyMissingRequested = {
-            sessionService.handleMissingAIKeyForScrollingCapture()
+        scrollingCapturePanelService.onAIKeyMissingRequested = { [weak sessionService] in
+            sessionService?.handleMissingAIKeyForScrollingCapture()
         }
-        scrollingCapturePanelService.onSaveRequested = {
-            sessionService.saveScrollingCaptureResult()
+        scrollingCapturePanelService.onSaveRequested = { [weak sessionService] in
+            sessionService?.saveScrollingCaptureResult()
         }
 
-        hotKeyService.onHotKeyPressed = {
+        hotKeyService.onHotKeyPressed = { [weak sessionService] in
             let sourceApplication = NSWorkspace.shared.frontmostApplication
-            sessionService.setSourceApplication(sourceApplication)
+            sessionService?.setSourceApplication(sourceApplication)
             NSApplication.shared.activate(ignoringOtherApps: true)
-            sessionService.startSession()
+            sessionService?.startSession()
         }
 
         _ = hotKeyService.register()
@@ -144,5 +145,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let storageValue = UserDefaults.standard.string(forKey: AppSettings.screenshotHotKeyKey)
             ?? AppSettings.screenshotHotKeyDefaultValue
         return ScreenshotHotKey(storageValue: storageValue) ?? .screenshot
+    }
+
+    private func installMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(
+            withTitle: AppText.appQuit,
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        )
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let fileMenuItem = NSMenuItem()
+        let fileMenu = NSMenu(title: "File")
+        fileMenu.addItem(
+            withTitle: AppText.aiResultClose,
+            action: #selector(NSWindow.performClose(_:)),
+            keyEquivalent: "w"
+        )
+        fileMenuItem.submenu = fileMenu
+        mainMenu.addItem(fileMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        NSApplication.shared.mainMenu = mainMenu
     }
 }

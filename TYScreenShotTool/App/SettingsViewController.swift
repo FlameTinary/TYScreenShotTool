@@ -12,6 +12,14 @@ import SnapKit
 final class SettingsViewController: NSViewController {
     typealias AIModelFetcher = @Sendable (String, String) async throws -> [String]
 
+    fileprivate enum ModelStatusState {
+        case preset
+        case loading
+        case loaded(Int)
+        case failedPreset
+        case failedEmpty
+    }
+
     private let globalHotKeyService: GlobalHotKeyService
     private let userDefaults: UserDefaults
     private let modelFetcher: AIModelFetcher
@@ -20,37 +28,56 @@ final class SettingsViewController: NSViewController {
     private let documentView = SettingsFlippedDocumentView()
     private let contentStack = NSStackView()
 
+    private let titleLabel = NSTextField(wrappingLabelWithString: "")
+    private let descriptionLabel = NSTextField(wrappingLabelWithString: "")
+
+    private let hotKeySectionTitleLabel = NSTextField(wrappingLabelWithString: "")
+    private let hotKeyFieldLabel = NSTextField(wrappingLabelWithString: "")
     private let hotKeyField = HotKeyRecorderTextField()
-    private let hotKeyErrorLabel = NSTextField(labelWithString: "")
+    private let hotKeyErrorLabel = NSTextField(wrappingLabelWithString: "")
+    private let hotKeyHelpLabel = NSTextField(wrappingLabelWithString: "")
+
+    private let languageSectionTitleLabel = NSTextField(wrappingLabelWithString: "")
+    private let languageFieldLabel = NSTextField(wrappingLabelWithString: "")
     private let languagePopUp = NSPopUpButton()
+
+    private let appearanceSectionTitleLabel = NSTextField(wrappingLabelWithString: "")
+    private let appearanceFieldLabel = NSTextField(wrappingLabelWithString: "")
     private let appearancePopUp = NSPopUpButton()
 
     let aiProviderPopUp = NSPopUpButton()
     let aiKeyField = NSTextField()
     let aiKeyPrimaryButton = NSButton(title: "", target: nil, action: nil)
     let aiKeySecondaryButton = NSButton(title: "", target: nil, action: nil)
-    let aiKeyStatusLabel = NSTextField(labelWithString: "")
+    let aiKeyStatusLabel = NSTextField(wrappingLabelWithString: "")
     let aiBaseURLField = NSTextField()
     let aiModelPopUp = NSPopUpButton()
     let aiModelRefreshButton = NSButton(title: "", target: nil, action: nil)
-    let aiModelStatusLabel = NSTextField(labelWithString: "")
+    let aiModelStatusLabel = NSTextField(wrappingLabelWithString: "")
 
     var onModelsRefreshCompleted: (() -> Void)?
 
-    private let aiSectionTitleLabel = NSTextField(labelWithString: "")
-    private let aiProviderLabel = NSTextField(labelWithString: "")
-    private let aiKeyLabel = NSTextField(labelWithString: "")
-    private let aiBaseURLLabel = NSTextField(labelWithString: "")
-    private let aiModelLabel = NSTextField(labelWithString: "")
-    private let aiHelpLabel = NSTextField(labelWithString: "")
+    private let aiSectionTitleLabel = NSTextField(wrappingLabelWithString: "")
+    private let aiProviderLabel = NSTextField(wrappingLabelWithString: "")
+    private let aiKeyLabel = NSTextField(wrappingLabelWithString: "")
+    private let aiBaseURLLabel = NSTextField(wrappingLabelWithString: "")
+    private let aiModelLabel = NSTextField(wrappingLabelWithString: "")
+    private let aiHelpLabel = NSTextField(wrappingLabelWithString: "")
 
-    private let saveDirectoryLabel = NSTextField(labelWithString: "")
+    private let saveSectionTitleLabel = NSTextField(wrappingLabelWithString: "")
+    private let saveDirectoryLabel = NSTextField(wrappingLabelWithString: "")
+    private let saveChooseButton = NSButton(title: "", target: nil, action: nil)
+    private let saveClearButton = NSButton(title: "", target: nil, action: nil)
+    private let saveHelpLabel = NSTextField(wrappingLabelWithString: "")
 
     private var pendingHotKey: ScreenshotHotKey?
     private var previousHotKey: ScreenshotHotKey?
     private var isEditingAIKey = false
     private var availableAIModels: [String] = []
     private var modelFetchTask: Task<Void, Never>?
+    private var modelFetchGeneration: UInt64 = 0
+    private var lastProcessedBaseURL: String?
+    private var modelStatusState: ModelStatusState = .preset
 
     init(
         globalHotKeyService: GlobalHotKeyService,
@@ -81,6 +108,7 @@ final class SettingsViewController: NSViewController {
         super.viewWillDisappear()
         modelFetchTask?.cancel()
         modelFetchTask = nil
+        modelFetchGeneration &+= 1
         if hotKeyField.isRecordingHotKey {
             cancelHotKeyRecording()
         }
@@ -105,7 +133,6 @@ extension SettingsViewController {
         scrollView.documentView = documentView
         documentView.snp.makeConstraints { make in
             make.top.leading.trailing.equalTo(scrollView.contentView)
-            make.width.equalTo(scrollView.contentView)
         }
 
         contentStack.orientation = .vertical
@@ -118,8 +145,8 @@ extension SettingsViewController {
             make.edges.equalToSuperview()
         }
 
-        let titleLabel = makeTitleLabel(AppLocalization.text("settings.title"))
-        let descriptionLabel = makeDescriptionLabel(AppLocalization.text("settings.description"))
+        configureTitleLabel(titleLabel, text: AppLocalization.text("settings.title"))
+        configureDescriptionLabel(descriptionLabel, text: AppLocalization.text("settings.description"))
         let hotKeySection = makeHotKeySection()
         let languageSection = makeLanguageSection()
         let appearanceSection = makeAppearanceSection()
@@ -138,8 +165,10 @@ extension SettingsViewController {
         contentSections.forEach(contentStack.addArrangedSubview)
 
         // NSStackView .leading alignment does not stretch arranged subviews;
-        // each section container fills the stack width explicitly.
+        // each label and section container fills the stack width explicitly.
         let widthSections: [NSView] = [
+            titleLabel,
+            descriptionLabel,
             hotKeySection,
             languageSection,
             appearanceSection,
@@ -181,9 +210,18 @@ extension SettingsViewController {
         aiModelPopUp.action = #selector(aiModelChanged)
         aiModelRefreshButton.target = self
         aiModelRefreshButton.action = #selector(handleRefreshAIModels)
+
+        saveChooseButton.target = self
+        saveChooseButton.action = #selector(handleChooseSaveDirectory)
+        saveClearButton.target = self
+        saveClearButton.action = #selector(handleClearSaveDirectory)
     }
 
     func reloadValues() {
+        if hotKeyField.isRecordingHotKey {
+            cancelHotKeyRecording()
+        }
+
         let storedHotKey = ScreenshotHotKey(
             storageValue: userDefaults.string(forKey: AppSettings.screenshotHotKeyKey)
                 ?? AppSettings.screenshotHotKeyDefaultValue
@@ -207,28 +245,41 @@ extension SettingsViewController {
         let windowTitle = AppLocalization.text("window.settings.title")
         view.window?.title = windowTitle
 
-        languagePopUp.removeAllItems()
-        languagePopUp.addItems(withTitles: [
-            AppLocalization.text("settings.language.option.system"),
-            AppLocalization.text("settings.language.option.zh_hans"),
-            AppLocalization.text("settings.language.option.en"),
-            AppLocalization.text("settings.language.option.ja"),
-            AppLocalization.text("settings.language.option.ko"),
-            AppLocalization.text("settings.language.option.de"),
-            AppLocalization.text("settings.language.option.fr"),
-        ])
+        titleLabel.stringValue = AppLocalization.text("settings.title")
+        descriptionLabel.stringValue = AppLocalization.text("settings.description")
 
-        appearancePopUp.removeAllItems()
-        appearancePopUp.addItems(withTitles: [
-            AppLocalization.text("settings.appearance.option.system"),
-            AppLocalization.text("settings.appearance.option.light"),
-            AppLocalization.text("settings.appearance.option.dark"),
-        ])
-
+        hotKeySectionTitleLabel.stringValue = AppLocalization.text("settings.hotkey.section")
+        hotKeyFieldLabel.stringValue = AppLocalization.text("settings.hotkey.label")
         hotKeyField.placeholderString = AppLocalization.text("settings.hotkey.placeholder")
+        hotKeyHelpLabel.stringValue = AppLocalization.text("settings.hotkey.help")
+        if hotKeyField.isRecordingHotKey == false {
+            let storedHotKey = ScreenshotHotKey(
+                storageValue: userDefaults.string(forKey: AppSettings.screenshotHotKeyKey)
+                    ?? AppSettings.screenshotHotKeyDefaultValue
+            ) ?? .screenshot
+            hotKeyField.stringValue = storedHotKey.displayName
+        }
+
+        languageSectionTitleLabel.stringValue = AppLocalization.text("settings.language.section")
+        languageFieldLabel.stringValue = AppLocalization.text("settings.language.label")
+        rebuildLanguageItems()
+        let currentLanguage = AppLanguage(rawValue: userDefaults.string(forKey: AppSettings.appLanguageKey)
+            ?? AppSettings.appLanguageDefaultValue) ?? .system
+        languagePopUp.selectItem(at: AppLanguage.allCases.firstIndex(of: currentLanguage) ?? 0)
+
+        appearanceSectionTitleLabel.stringValue = AppLocalization.text("settings.appearance.section")
+        appearanceFieldLabel.stringValue = AppLocalization.text("settings.appearance.label")
+        rebuildAppearanceItems()
+        let currentAppearance = AppAppearance(rawValue: userDefaults.string(forKey: AppSettings.appAppearanceKey)
+            ?? AppSettings.appAppearanceDefaultValue) ?? .system
+        appearancePopUp.selectItem(at: AppAppearance.allCases.firstIndex(of: currentAppearance) ?? 0)
 
         aiSectionTitleLabel.stringValue = AppText.settingsAISectionTitle
         aiProviderLabel.stringValue = AppText.settingsAIProviderLabel
+        let selectedProvider = selectedAIProvider()
+        rebuildAIProviderItems()
+        aiProviderPopUp.selectItem(at: AIProvider.allCases.firstIndex(of: selectedProvider) ?? 0)
+
         aiKeyLabel.stringValue = AppText.settingsAIKeyLabel
         aiBaseURLLabel.stringValue = AppText.settingsAIBaseURLLabel
         aiModelLabel.stringValue = AppText.settingsAIModelLabel
@@ -236,8 +287,18 @@ extension SettingsViewController {
         aiBaseURLField.placeholderString = AppText.settingsAIBaseURLPlaceholder
         aiKeyField.placeholderString = AppText.settingsAIKeyPlaceholder
         aiHelpLabel.stringValue = AppText.settingsAIHelp
+        refreshAIKeyDisplay(clearFieldWhenEditing: false)
+        if availableAIModels.isEmpty {
+            aiModelPopUp.removeAllItems()
+            aiModelPopUp.addItem(withTitle: AppText.settingsAIModelEmptyOption)
+        }
+        applyModelStatusLabel(modelStatusState)
 
-        reloadValues()
+        saveSectionTitleLabel.stringValue = AppLocalization.text("settings.save.section")
+        saveChooseButton.title = AppLocalization.text("settings.save.choose")
+        saveClearButton.title = AppLocalization.text("settings.save.clear")
+        saveHelpLabel.stringValue = AppLocalization.text("settings.save.help")
+        saveDirectoryLabel.stringValue = currentSaveDirectoryPath
     }
 
     var currentSaveDirectoryPath: String {
@@ -249,92 +310,45 @@ extension SettingsViewController {
 // MARK: - Section Builders
 
 private extension SettingsViewController {
-    func makeTitleLabel(_ text: String) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
+    func configureTitleLabel(_ label: NSTextField, text: String) {
+        label.stringValue = text
         label.font = .systemFont(ofSize: 18, weight: .semibold)
-        return label
+        label.cell?.wraps = true
+        label.lineBreakMode = .byWordWrapping
+        label.maximumNumberOfLines = 0
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     }
 
-    func makeDescriptionLabel(_ text: String) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
+    func configureDescriptionLabel(_ label: NSTextField, text: String) {
+        label.stringValue = text
         label.font = .systemFont(ofSize: 12)
         label.textColor = .secondaryLabelColor
+        label.cell?.wraps = true
+        label.lineBreakMode = .byWordWrapping
         label.maximumNumberOfLines = 0
-        return label
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     }
 
-    func makeSectionTitle(_ text: String) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
+    func configureSectionTitle(_ label: NSTextField, text: String) {
+        label.stringValue = text
         label.font = .systemFont(ofSize: 13, weight: .semibold)
-        return label
-    }
-
-    func makeSecondaryLabel(_ text: String) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.font = .systemFont(ofSize: 11)
-        label.textColor = .secondaryLabelColor
+        label.cell?.wraps = true
+        label.lineBreakMode = .byWordWrapping
         label.maximumNumberOfLines = 0
-        return label
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     }
 
     func configureSecondaryLabel(_ label: NSTextField, text: String) {
         label.stringValue = text
         label.font = .systemFont(ofSize: 11)
         label.textColor = .secondaryLabelColor
+        label.cell?.wraps = true
+        label.lineBreakMode = .byWordWrapping
         label.maximumNumberOfLines = 0
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     }
 
-    func makeHotKeySection() -> NSView {
-        let container = NSView()
-
-        let sectionTitle = makeSectionTitle(AppLocalization.text("settings.hotkey.section"))
-        let label = makeSecondaryLabel(AppLocalization.text("settings.hotkey.label"))
-
-        hotKeyField.placeholderString = AppLocalization.text("settings.hotkey.placeholder")
-
-        let helpLabel = makeSecondaryLabel(AppLocalization.text("settings.hotkey.help"))
-
-        hotKeyErrorLabel.font = .systemFont(ofSize: 11)
-        hotKeyErrorLabel.textColor = .systemRed
-        hotKeyErrorLabel.maximumNumberOfLines = 0
-
-        container.addSubview(sectionTitle)
-        container.addSubview(label)
-        container.addSubview(hotKeyField)
-        container.addSubview(hotKeyErrorLabel)
-        container.addSubview(helpLabel)
-
-        sectionTitle.snp.makeConstraints { make in
-            make.top.leading.trailing.equalToSuperview()
-        }
-        label.snp.makeConstraints { make in
-            make.top.equalTo(sectionTitle.snp.bottom).offset(8)
-            make.leading.trailing.equalToSuperview()
-        }
-        hotKeyField.snp.makeConstraints { make in
-            make.top.equalTo(label.snp.bottom).offset(6)
-            make.leading.equalToSuperview()
-            make.width.equalTo(220)
-            make.height.equalTo(28)
-        }
-        hotKeyErrorLabel.snp.makeConstraints { make in
-            make.top.equalTo(hotKeyField.snp.bottom).offset(4)
-            make.leading.trailing.equalToSuperview()
-        }
-        helpLabel.snp.makeConstraints { make in
-            make.top.equalTo(hotKeyErrorLabel.snp.bottom).offset(4)
-            make.leading.trailing.bottom.equalToSuperview()
-        }
-
-        return container
-    }
-
-    func makeLanguageSection() -> NSView {
-        let container = NSView()
-
-        let sectionTitle = makeSectionTitle(AppLocalization.text("settings.language.section"))
-        let label = makeSecondaryLabel(AppLocalization.text("settings.language.label"))
-
+    func rebuildLanguageItems() {
         languagePopUp.removeAllItems()
         languagePopUp.addItems(withTitles: [
             AppLocalization.text("settings.language.option.system"),
@@ -345,20 +359,85 @@ private extension SettingsViewController {
             AppLocalization.text("settings.language.option.de"),
             AppLocalization.text("settings.language.option.fr"),
         ])
+    }
 
-        container.addSubview(sectionTitle)
-        container.addSubview(label)
-        container.addSubview(languagePopUp)
+    func rebuildAppearanceItems() {
+        appearancePopUp.removeAllItems()
+        appearancePopUp.addItems(withTitles: [
+            AppLocalization.text("settings.appearance.option.system"),
+            AppLocalization.text("settings.appearance.option.light"),
+            AppLocalization.text("settings.appearance.option.dark"),
+        ])
+    }
 
-        sectionTitle.snp.makeConstraints { make in
+    func makeHotKeySection() -> NSView {
+        let container = NSView()
+
+        configureSectionTitle(hotKeySectionTitleLabel, text: AppLocalization.text("settings.hotkey.section"))
+        configureSecondaryLabel(hotKeyFieldLabel, text: AppLocalization.text("settings.hotkey.label"))
+
+        hotKeyField.placeholderString = AppLocalization.text("settings.hotkey.placeholder")
+
+        configureSecondaryLabel(hotKeyHelpLabel, text: AppLocalization.text("settings.hotkey.help"))
+
+        hotKeyErrorLabel.font = .systemFont(ofSize: 11)
+        hotKeyErrorLabel.textColor = .systemRed
+        hotKeyErrorLabel.cell?.wraps = true
+        hotKeyErrorLabel.lineBreakMode = .byWordWrapping
+        hotKeyErrorLabel.maximumNumberOfLines = 0
+        hotKeyErrorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        container.addSubview(hotKeySectionTitleLabel)
+        container.addSubview(hotKeyFieldLabel)
+        container.addSubview(hotKeyField)
+        container.addSubview(hotKeyErrorLabel)
+        container.addSubview(hotKeyHelpLabel)
+
+        hotKeySectionTitleLabel.snp.makeConstraints { make in
             make.top.leading.trailing.equalToSuperview()
         }
-        label.snp.makeConstraints { make in
-            make.top.equalTo(sectionTitle.snp.bottom).offset(8)
+        hotKeyFieldLabel.snp.makeConstraints { make in
+            make.top.equalTo(hotKeySectionTitleLabel.snp.bottom).offset(8)
+            make.leading.trailing.equalToSuperview()
+        }
+        hotKeyField.snp.makeConstraints { make in
+            make.top.equalTo(hotKeyFieldLabel.snp.bottom).offset(6)
+            make.leading.equalToSuperview()
+            make.width.equalTo(220)
+            make.height.equalTo(28)
+        }
+        hotKeyErrorLabel.snp.makeConstraints { make in
+            make.top.equalTo(hotKeyField.snp.bottom).offset(4)
+            make.leading.trailing.equalToSuperview()
+        }
+        hotKeyHelpLabel.snp.makeConstraints { make in
+            make.top.equalTo(hotKeyErrorLabel.snp.bottom).offset(4)
+            make.leading.trailing.bottom.equalToSuperview()
+        }
+
+        return container
+    }
+
+    func makeLanguageSection() -> NSView {
+        let container = NSView()
+
+        configureSectionTitle(languageSectionTitleLabel, text: AppLocalization.text("settings.language.section"))
+        configureSecondaryLabel(languageFieldLabel, text: AppLocalization.text("settings.language.label"))
+        rebuildLanguageItems()
+
+        container.addSubview(languageSectionTitleLabel)
+        container.addSubview(languageFieldLabel)
+        container.addSubview(languagePopUp)
+
+        languageSectionTitleLabel.snp.makeConstraints { make in
+            make.top.leading.trailing.equalToSuperview()
+        }
+        languageFieldLabel.snp.makeConstraints { make in
+            make.top.equalTo(languageSectionTitleLabel.snp.bottom).offset(8)
             make.leading.trailing.equalToSuperview()
         }
         languagePopUp.snp.makeConstraints { make in
-            make.top.equalTo(label.snp.bottom).offset(6)
+            make.top.equalTo(languageFieldLabel.snp.bottom).offset(6)
             make.leading.bottom.equalToSuperview()
             make.width.equalTo(240)
         }
@@ -369,29 +448,23 @@ private extension SettingsViewController {
     func makeAppearanceSection() -> NSView {
         let container = NSView()
 
-        let sectionTitle = makeSectionTitle(AppLocalization.text("settings.appearance.section"))
-        let label = makeSecondaryLabel(AppLocalization.text("settings.appearance.label"))
+        configureSectionTitle(appearanceSectionTitleLabel, text: AppLocalization.text("settings.appearance.section"))
+        configureSecondaryLabel(appearanceFieldLabel, text: AppLocalization.text("settings.appearance.label"))
+        rebuildAppearanceItems()
 
-        appearancePopUp.removeAllItems()
-        appearancePopUp.addItems(withTitles: [
-            AppLocalization.text("settings.appearance.option.system"),
-            AppLocalization.text("settings.appearance.option.light"),
-            AppLocalization.text("settings.appearance.option.dark"),
-        ])
-
-        container.addSubview(sectionTitle)
-        container.addSubview(label)
+        container.addSubview(appearanceSectionTitleLabel)
+        container.addSubview(appearanceFieldLabel)
         container.addSubview(appearancePopUp)
 
-        sectionTitle.snp.makeConstraints { make in
+        appearanceSectionTitleLabel.snp.makeConstraints { make in
             make.top.leading.trailing.equalToSuperview()
         }
-        label.snp.makeConstraints { make in
-            make.top.equalTo(sectionTitle.snp.bottom).offset(8)
+        appearanceFieldLabel.snp.makeConstraints { make in
+            make.top.equalTo(appearanceSectionTitleLabel.snp.bottom).offset(8)
             make.leading.trailing.equalToSuperview()
         }
         appearancePopUp.snp.makeConstraints { make in
-            make.top.equalTo(label.snp.bottom).offset(6)
+            make.top.equalTo(appearanceFieldLabel.snp.bottom).offset(6)
             make.leading.bottom.equalToSuperview()
             make.width.equalTo(240)
         }
@@ -402,8 +475,7 @@ private extension SettingsViewController {
     func makeAIConfigurationSection() -> NSView {
         let container = NSView()
 
-        aiSectionTitleLabel.stringValue = AppText.settingsAISectionTitle
-        aiSectionTitleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        configureSectionTitle(aiSectionTitleLabel, text: AppText.settingsAISectionTitle)
 
         configureSecondaryLabel(aiProviderLabel, text: AppText.settingsAIProviderLabel)
         rebuildAIProviderItems()
@@ -413,25 +485,24 @@ private extension SettingsViewController {
         aiKeyField.usesSingleLineMode = true
         aiKeyField.cell?.lineBreakMode = .byTruncatingHead
         aiKeyField.placeholderString = AppText.settingsAIKeyPlaceholder
+        aiKeyField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         aiKeyPrimaryButton.bezelStyle = .rounded
         aiKeySecondaryButton.bezelStyle = .rounded
 
-        aiKeyStatusLabel.font = .systemFont(ofSize: 11)
-        aiKeyStatusLabel.textColor = .secondaryLabelColor
-        aiKeyStatusLabel.maximumNumberOfLines = 0
+        configureSecondaryLabel(aiKeyStatusLabel, text: "")
 
         configureSecondaryLabel(aiBaseURLLabel, text: AppText.settingsAIBaseURLLabel)
         aiBaseURLField.font = .systemFont(ofSize: 12)
         aiBaseURLField.usesSingleLineMode = true
         aiBaseURLField.placeholderString = AppText.settingsAIBaseURLPlaceholder
+        aiBaseURLField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         configureSecondaryLabel(aiModelLabel, text: AppText.settingsAIModelLabel)
+        aiModelPopUp.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         aiModelRefreshButton.bezelStyle = .rounded
         aiModelRefreshButton.title = AppText.settingsAIModelRefreshButton
-        aiModelStatusLabel.font = .systemFont(ofSize: 11)
-        aiModelStatusLabel.textColor = .secondaryLabelColor
-        aiModelStatusLabel.maximumNumberOfLines = 0
+        configureSecondaryLabel(aiModelStatusLabel, text: "")
 
         configureSecondaryLabel(aiHelpLabel, text: AppText.settingsAIHelp)
 
@@ -526,48 +597,45 @@ private extension SettingsViewController {
     func makeSaveDirectorySection() -> NSView {
         let container = NSView()
 
-        let sectionTitle = makeSectionTitle(AppLocalization.text("settings.save.section"))
+        configureSectionTitle(saveSectionTitleLabel, text: AppLocalization.text("settings.save.section"))
 
         saveDirectoryLabel.font = .systemFont(ofSize: 12)
         saveDirectoryLabel.textColor = .secondaryLabelColor
+        saveDirectoryLabel.cell?.wraps = true
+        saveDirectoryLabel.lineBreakMode = .byTruncatingMiddle
         saveDirectoryLabel.maximumNumberOfLines = 2
+        saveDirectoryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let chooseButton = NSButton(
-            title: AppLocalization.text("settings.save.choose"),
-            target: self,
-            action: #selector(handleChooseSaveDirectory)
-        )
-        let clearButton = NSButton(
-            title: AppLocalization.text("settings.save.clear"),
-            target: self,
-            action: #selector(handleClearSaveDirectory)
-        )
+        saveChooseButton.title = AppLocalization.text("settings.save.choose")
+        saveChooseButton.bezelStyle = .rounded
+        saveClearButton.title = AppLocalization.text("settings.save.clear")
+        saveClearButton.bezelStyle = .rounded
 
-        let helpLabel = makeSecondaryLabel(AppLocalization.text("settings.save.help"))
+        configureSecondaryLabel(saveHelpLabel, text: AppLocalization.text("settings.save.help"))
 
-        container.addSubview(sectionTitle)
+        container.addSubview(saveSectionTitleLabel)
         container.addSubview(saveDirectoryLabel)
-        container.addSubview(chooseButton)
-        container.addSubview(clearButton)
-        container.addSubview(helpLabel)
+        container.addSubview(saveChooseButton)
+        container.addSubview(saveClearButton)
+        container.addSubview(saveHelpLabel)
 
-        sectionTitle.snp.makeConstraints { make in
+        saveSectionTitleLabel.snp.makeConstraints { make in
             make.top.leading.trailing.equalToSuperview()
         }
         saveDirectoryLabel.snp.makeConstraints { make in
-            make.top.equalTo(sectionTitle.snp.bottom).offset(8)
+            make.top.equalTo(saveSectionTitleLabel.snp.bottom).offset(8)
             make.leading.trailing.equalToSuperview()
         }
-        chooseButton.snp.makeConstraints { make in
+        saveChooseButton.snp.makeConstraints { make in
             make.top.equalTo(saveDirectoryLabel.snp.bottom).offset(8)
             make.leading.equalToSuperview()
         }
-        clearButton.snp.makeConstraints { make in
-            make.centerY.equalTo(chooseButton)
-            make.leading.equalTo(chooseButton.snp.trailing).offset(12)
+        saveClearButton.snp.makeConstraints { make in
+            make.centerY.equalTo(saveChooseButton)
+            make.leading.equalTo(saveChooseButton.snp.trailing).offset(12)
         }
-        helpLabel.snp.makeConstraints { make in
-            make.top.equalTo(chooseButton.snp.bottom).offset(6)
+        saveHelpLabel.snp.makeConstraints { make in
+            make.top.equalTo(saveChooseButton.snp.bottom).offset(6)
             make.leading.trailing.bottom.equalToSuperview()
         }
 
@@ -592,6 +660,7 @@ private extension SettingsViewController {
         let storedBaseURL = userDefaults.string(forKey: AppSettings.aiAnalysisBaseURLKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         aiBaseURLField.stringValue = storedBaseURL.isEmpty ? provider.defaultBaseURL : storedBaseURL
+        lastProcessedBaseURL = effectiveCurrentBaseURL()
 
         isEditingAIKey = false
         refreshAIKeyDisplay(clearFieldWhenEditing: false)
@@ -638,6 +707,23 @@ private extension SettingsViewController {
         userDefaults.set(deduped[chosenIndex], forKey: AppSettings.aiAnalysisModelKey)
     }
 
+    func applyModelStatusLabel(_ state: ModelStatusState) {
+        modelStatusState = state
+        switch state {
+        case .preset:
+            aiModelStatusLabel.stringValue = AppText.settingsAIModelPresetStatus
+        case .loading:
+            aiModelStatusLabel.stringValue = AppText.settingsAIModelLoadingStatus
+        case let .loaded(count):
+            aiModelStatusLabel.stringValue = AppText.settingsAIModelLoadedStatus(count)
+        case .failedPreset:
+            aiModelStatusLabel.stringValue = AppText.settingsAIModelFetchFailedPresetStatus
+        case .failedEmpty:
+            aiModelStatusLabel.stringValue = AppText.settingsAIModelFetchFailedEmptyStatus
+        }
+        aiModelStatusLabel.textColor = .secondaryLabelColor
+    }
+
     func refreshAIModelsForCurrentURL(fetchRemote: Bool) {
         let baseURL = effectiveCurrentBaseURL()
         let provider = selectedAIProvider()
@@ -653,26 +739,24 @@ private extension SettingsViewController {
 
         modelFetchTask?.cancel()
         modelFetchTask = nil
+        modelFetchGeneration &+= 1
+        let generation = modelFetchGeneration
 
         let apiKey = AppSettings.configuredAIAPIKey(userDefaults: userDefaults)
         guard fetchRemote, !apiKey.isEmpty, !baseURL.isEmpty else {
             aiModelRefreshButton.isEnabled = true
-            aiModelStatusLabel.stringValue = fallbackModels.isEmpty
-                ? AppText.settingsAIModelFetchFailedEmptyStatus
-                : AppText.settingsAIModelPresetStatus
-            aiModelStatusLabel.textColor = .secondaryLabelColor
+            applyModelStatusLabel(fallbackModels.isEmpty ? .failedEmpty : .preset)
             return
         }
 
-        aiModelStatusLabel.stringValue = AppText.settingsAIModelLoadingStatus
-        aiModelStatusLabel.textColor = .secondaryLabelColor
+        applyModelStatusLabel(.loading)
         aiModelRefreshButton.isEnabled = false
 
         let fetcher = modelFetcher
         modelFetchTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                if self.effectiveCurrentBaseURL() == baseURL {
+                if self.modelFetchGeneration == generation {
                     self.aiModelRefreshButton.isEnabled = true
                     self.onModelsRefreshCompleted?()
                 }
@@ -680,7 +764,7 @@ private extension SettingsViewController {
 
             do {
                 let fetchedModels = try await fetcher(baseURL, apiKey)
-                guard !Task.isCancelled, self.effectiveCurrentBaseURL() == baseURL else {
+                guard !Task.isCancelled, self.modelFetchGeneration == generation else {
                     return
                 }
                 let currentStoredModel = self.userDefaults.string(forKey: AppSettings.aiAnalysisModelKey)?
@@ -689,16 +773,12 @@ private extension SettingsViewController {
                     models: fetchedModels,
                     preferredSelection: (currentStoredModel?.isEmpty == false) ? currentStoredModel : nil
                 )
-                self.aiModelStatusLabel.stringValue = AppText.settingsAIModelLoadedStatus(self.availableAIModels.count)
-                self.aiModelStatusLabel.textColor = .secondaryLabelColor
+                self.applyModelStatusLabel(.loaded(self.availableAIModels.count))
             } catch {
-                guard !Task.isCancelled, self.effectiveCurrentBaseURL() == baseURL else {
+                guard !Task.isCancelled, self.modelFetchGeneration == generation else {
                     return
                 }
-                self.aiModelStatusLabel.stringValue = self.availableAIModels.isEmpty
-                    ? AppText.settingsAIModelFetchFailedEmptyStatus
-                    : AppText.settingsAIModelFetchFailedPresetStatus
-                self.aiModelStatusLabel.textColor = .secondaryLabelColor
+                self.applyModelStatusLabel(self.availableAIModels.isEmpty ? .failedEmpty : .failedPreset)
             }
         }
     }
@@ -733,11 +813,12 @@ private extension SettingsViewController {
         if !savedKey.isEmpty {
             aiKeySecondaryButton.title = AppText.cancelButton
             aiKeySecondaryButton.isHidden = false
+            aiKeyStatusLabel.stringValue = AppText.settingsAIKeyConfiguredStatus
         } else {
             aiKeySecondaryButton.isHidden = true
+            aiKeyStatusLabel.stringValue = AppText.settingsAIKeyNotConfiguredStatus
         }
 
-        aiKeyStatusLabel.stringValue = AppText.settingsAIKeyNotConfiguredStatus
         aiKeyStatusLabel.textColor = .secondaryLabelColor
     }
 
@@ -770,6 +851,8 @@ private extension SettingsViewController {
         } else {
             userDefaults.set(selectedAIProvider().rawValue, forKey: AppSettings.aiAnalysisProviderKey)
         }
+
+        lastProcessedBaseURL = effectiveCurrentBaseURL()
     }
 
     func commitEnteredAIKey() {
@@ -793,13 +876,21 @@ private extension SettingsViewController {
 
 private extension SettingsViewController {
     @objc func languageChanged() {
-        let selected = AppLanguage.allCases[languagePopUp.indexOfSelectedItem]
+        let index = languagePopUp.indexOfSelectedItem
+        guard AppLanguage.allCases.indices.contains(index) else {
+            return
+        }
+        let selected = AppLanguage.allCases[index]
         userDefaults.set(selected.storageValue, forKey: AppSettings.appLanguageKey)
         NotificationCenter.default.post(name: .appLanguageDidChange, object: nil)
     }
 
     @objc func appearanceChanged() {
-        let selected = AppAppearance.allCases[appearancePopUp.indexOfSelectedItem]
+        let index = appearancePopUp.indexOfSelectedItem
+        guard AppAppearance.allCases.indices.contains(index) else {
+            return
+        }
+        let selected = AppAppearance.allCases[index]
         userDefaults.set(selected.storageValue, forKey: AppSettings.appAppearanceKey)
         AppThemeCoordinator.shared.applyCurrentAppearance()
     }
@@ -814,8 +905,17 @@ private extension SettingsViewController {
             if !provider.defaultModel.isEmpty {
                 userDefaults.set(provider.defaultModel, forKey: AppSettings.aiAnalysisModelKey)
             }
+            lastProcessedBaseURL = provider.defaultBaseURL
         } else {
-            persistBaseURLAndSyncProvider()
+            if AppSettings.inferredAIProvider(fromBaseURL: aiBaseURLField.stringValue) != nil {
+                aiBaseURLField.stringValue = ""
+                userDefaults.removeObject(forKey: AppSettings.aiAnalysisBaseURLKey)
+                userDefaults.removeObject(forKey: AppSettings.aiAnalysisModelKey)
+                lastProcessedBaseURL = ""
+            } else {
+                persistBaseURLAndSyncProvider()
+            }
+            view.window?.makeFirstResponder(aiBaseURLField)
         }
 
         refreshAIModelsForCurrentURL(fetchRemote: true)
@@ -856,8 +956,15 @@ private extension SettingsViewController {
     }
 
     @objc func handleAIBaseURLChanged() {
+        commitBaseURLIfChanged()
+    }
+
+    func commitBaseURLIfChanged() {
+        let previousURL = lastProcessedBaseURL
         persistBaseURLAndSyncProvider()
-        refreshAIModelsForCurrentURL(fetchRemote: true)
+        if effectiveCurrentBaseURL() != previousURL {
+            refreshAIModelsForCurrentURL(fetchRemote: true)
+        }
     }
 
     @objc func aiModelChanged() {
@@ -963,8 +1070,7 @@ extension SettingsViewController: NSTextFieldDelegate {
         }
 
         if textField === aiBaseURLField {
-            persistBaseURLAndSyncProvider()
-            refreshAIModelsForCurrentURL(fetchRemote: true)
+            commitBaseURLIfChanged()
         }
     }
 }

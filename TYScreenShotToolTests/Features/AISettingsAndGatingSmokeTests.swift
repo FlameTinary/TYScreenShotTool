@@ -103,6 +103,64 @@ final class AISettingsAndGatingSmokeTests: XCTestCase {
         XCTAssertTrue(controller.aiKeySecondaryButton.isHidden)
     }
 
+    func test_settingsViewController_switchingToCustomClearsPresetURLAndLongKeyDoesNotExpandWindow() {
+        let defaults = UserDefaults.makeIsolated()
+        let hotKeyService = GlobalHotKeyService(hotKey: .screenshot, onHotKeyPressed: {})
+        let controller = SettingsViewController(
+            globalHotKeyService: hotKeyService,
+            userDefaults: defaults,
+            modelFetcher: { _, _ in [] }
+        )
+        let window = SettingsWindowController(contentViewController: controller).window!
+        controller.loadView()
+        window.layoutIfNeeded()
+
+        let longKey = "sk-proj-" + String(repeating: "a", count: 152) + "Z9"
+        controller.aiKeyField.stringValue = longKey
+        controller.aiKeyPrimaryButton.performClick(nil)
+        window.layoutIfNeeded()
+        XCTAssertLessThanOrEqual(window.frame.width, 560)
+
+        let customIndex = AIProvider.allCases.firstIndex(of: .custom)!
+        controller.aiProviderPopUp.selectItem(at: customIndex)
+        controller.aiProviderPopUp.sendAction(controller.aiProviderPopUp.action, to: controller.aiProviderPopUp.target)
+        XCTAssertEqual(AppSettings.resolvedAIProvider(userDefaults: defaults), .custom)
+        XCTAssertEqual(controller.aiBaseURLField.stringValue, "")
+
+        // Preserves active editing key input across language refresh
+        controller.aiKeyPrimaryButton.performClick(nil)
+        controller.aiKeyField.stringValue = "in-progress-edit"
+        controller.reloadLocalizedTexts()
+        XCTAssertTrue(controller.aiKeyField.isEditable)
+        XCTAssertEqual(controller.aiKeyField.stringValue, "in-progress-edit")
+    }
+
+    func test_aiAnalysisPreviewContentView_wrapsLongTextAndHidesCopyAllWithoutCallback() {
+        let preview = AIAnalysisPreviewContentView(frame: NSRect(x: 0, y: 0, width: 300, height: 220))
+        preview.onCopyAll = nil
+        preview.onRetry = { }
+        preview.onClose = { }
+        preview.configure(
+            title: "AI Analysis",
+            content: .error(
+                title: "Request Failed",
+                message: "This is a deliberately very long error message explaining that the endpoint failed and should wrap cleanly inside a 300pt panel without overflowing horizontally."
+            ),
+            copyAllTitle: "Copy All",
+            secondaryTitle: nil,
+            retryTitle: "Retry",
+            closeTitle: "Close"
+        )
+        preview.layoutSubtreeIfNeeded()
+
+        let visibleCopyAllButtons = allSubviews(in: preview).compactMap { $0 as? NSButton }
+            .filter { $0.title == "Copy All" && !$0.isHidden }
+        XCTAssertTrue(visibleCopyAllButtons.isEmpty)
+
+        let labels = allSubviews(in: preview).compactMap { $0 as? NSTextField }
+        XCTAssertTrue(labels.allSatisfy { $0.frame.width <= 300 })
+    }
+
     func test_captureOverlayView_showsAIButtonAndGatesMissingKey() {
         let overlayView = CaptureOverlayView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
         overlayView.showSelectionPreview(
