@@ -17,6 +17,7 @@ final class ScrollingCapturePanelService {
     var onOCRRequested: (() -> Void)?
     var onTranslateRequested: (() -> Void)?
     var onAIRequested: ((AIAnalysisMode) -> Void)?
+    var onAIKeyMissingRequested: (() -> Void)?
 
     private var panel: ScrollingCapturePanel?
     private let containerView = NSVisualEffectView()
@@ -68,11 +69,11 @@ final class ScrollingCapturePanelService {
         containerView.layer?.cornerRadius = 12
         containerView.layer?.masksToBounds = true
 
-        let showAIEntrances = AppSettings.effectiveShowAIEntrances
         contentView.onCancel = { [weak self] in self?.onCancelRequested?() }
         contentView.onOCR = { [weak self] in self?.onOCRRequested?() }
         contentView.onTranslate = { [weak self] in self?.onTranslateRequested?() }
         contentView.onAISelected = { [weak self] mode in self?.onAIRequested?(mode) }
+        contentView.onAIKeyMissing = { [weak self] in self?.onAIKeyMissingRequested?() }
         contentView.onSave = { [weak self] in self?.onSaveRequested?() }
         contentView.onCopy = { [weak self] in self?.onCopyRequested?() }
         contentView.onTooltipShow = { [weak self] text, buttonFrame in
@@ -84,7 +85,7 @@ final class ScrollingCapturePanelService {
         contentView.configure(
             isOCREnabled: onOCRRequested != nil,
             isTranslateEnabled: true,
-            isAIEnabled: showAIEntrances && onAIRequested != nil
+            isAIEnabled: onAIRequested != nil
         )
 
         setupTooltipPanel()
@@ -104,6 +105,17 @@ final class ScrollingCapturePanelService {
         AppThemeCoordinator.shared.applyCurrentAppearance(to: panelInstance)
         applyAppearanceStyling()
         panelInstance.orderFrontRegardless()
+    }
+
+    /// 临时隐藏面板（用于弹出模态提示框时避免遮挡）
+    func hidePanelTemporarily() {
+        hideTooltip()
+        panel?.orderOut(nil)
+    }
+
+    /// 恢复临时隐藏的面板
+    func restorePanelAfterTemporaryHide() {
+        panel?.orderFrontRegardless()
     }
 
     /// 关闭面板

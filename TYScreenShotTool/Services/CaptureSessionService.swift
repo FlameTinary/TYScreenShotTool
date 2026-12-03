@@ -467,6 +467,11 @@ final class CaptureSessionService {
             return
         }
 
+        guard AppSettings.hasConfiguredAIAPIKey() else {
+            handleMissingAIKeyForNormalCapture()
+            return
+        }
+
         guard isAIAnalysisInProgress == false else {
             toastService.showToast(message: AppText.aiInProgressToast)
             return
@@ -758,6 +763,11 @@ final class CaptureSessionService {
             return
         }
 
+        guard AppSettings.hasConfiguredAIAPIKey() else {
+            handleMissingAIKeyForScrollingCapture()
+            return
+        }
+
         pendingAIAnalysisMode = mode
         let resultRevision = scrollingCaptureResultRevision
         invalidateScrollingOCRRequest()
@@ -848,9 +858,7 @@ final class CaptureSessionService {
     }
 
     private func currentAITextInputStrategy() -> AITextInputStrategy {
-        let useVision = UserDefaults.standard.bool(forKey: AppSettings.aiUseVisionTextExtractionKey)
-        print("[AI Analysis] Settings aiUseVisionTextExtraction: \(useVision)")
-        return useVision ? .visionAI : .localOCR
+        .localOCR
     }
 
     private func logSelection(_ rect: CGRect) {
@@ -1403,6 +1411,46 @@ final class CaptureSessionService {
         case .destinationCreationFailed, .finalizeFailed, .fileWriteFailed, .moveToConfiguredDirectoryFailed, .removeFailed:
             return nil
         }
+    }
+
+    @MainActor
+    func handleMissingAIKeyForNormalCapture() {
+        overlayService.hideActiveOverlay()
+        let shouldOpenSettings = presentAIKeyRequiredAlert()
+        if shouldOpenSettings {
+            cancelSession()
+            openSettingsWindow()
+        } else {
+            overlayService.restoreActiveOverlay()
+        }
+    }
+
+    @MainActor
+    func handleMissingAIKeyForScrollingCapture() {
+        overlayService.hideActiveOverlay()
+        scrollingCapturePanelService.hidePanelTemporarily()
+        let shouldOpenSettings = presentAIKeyRequiredAlert()
+        if shouldOpenSettings {
+            cancelSession()
+            openSettingsWindow()
+        } else {
+            overlayService.enterLongCaptureGuideMode()
+            scrollingCapturePanelService.restorePanelAfterTemporaryHide()
+        }
+    }
+
+    @MainActor
+    private func presentAIKeyRequiredAlert() -> Bool {
+        NSApplication.shared.activate(ignoringOtherApps: true)
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = AppText.aiKeyRequiredTitle
+        alert.informativeText = AppText.aiKeyRequiredMessage
+        alert.addButton(withTitle: AppText.openSettingsButton)
+        alert.addButton(withTitle: AppText.cancelButton)
+
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     @MainActor

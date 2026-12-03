@@ -25,8 +25,11 @@ final class CaptureOverlayView: NSView {
     var onOCRRequested: ((CapturePreviewStyle, [CaptureAnnotation]) -> Void)?
     var onTranslateRequested: ((CapturePreviewStyle, [CaptureAnnotation]) -> Void)?
     var onAIRequested: ((AIAnalysisMode, CapturePreviewStyle, [CaptureAnnotation]) -> Void)?
+    var onAIKeyMissingRequested: (() -> Void)?
     var onPinRequested: ((CapturePreviewStyle, [CaptureAnnotation]) -> Void)?
     var onLongCaptureRequested: (([CaptureAnnotation]) -> Void)?
+
+    var aiKeyAvailabilityProvider: () -> Bool = { AppSettings.hasConfiguredAIAPIKey() }
 
     private static let edgeHitThickness: CGFloat = 8
     private static let cornerHitSize: CGFloat = 12
@@ -79,7 +82,7 @@ final class CaptureOverlayView: NSView {
     private let longCaptureButton = ToolbarHoverButton(title: "", target: nil, action: nil)
     private let ocrButton = ToolbarHoverButton(title: "OCR", target: nil, action: nil)
     private let translateButton = ToolbarHoverButton(title: "", target: nil, action: nil)
-    private let aiButton = ToolbarHoverButton(title: "AI", target: nil, action: nil)
+    let aiButton = ToolbarHoverButton(title: "AI", target: nil, action: nil)
     private let pinButton = ToolbarHoverButton(title: "", target: nil, action: nil)
     private let copyButton = ToolbarHoverButton(title: "", target: nil, action: nil)
     private let saveButton = ToolbarHoverButton(title: "", target: nil, action: nil)
@@ -1169,20 +1172,15 @@ final class CaptureOverlayView: NSView {
             y: (topBarHeight - shadowToggle.frame.height) / 2
         )
 
-        let showAI = AppSettings.effectiveShowAIEntrances
-        aiButton.isHidden = !showAI
+        aiButton.isHidden = false
 
         let annotationButtons = AnnotationTool.allCases.compactMap { annotationToolButtons[$0] }
-        var toolbarButtons: [NSButton] = annotationButtons + [
+        let toolbarButtons: [NSButton] = annotationButtons + [
             undoButton,
             longCaptureButton,
             ocrButton,
-            translateButton
-        ]
-        if showAI {
-            toolbarButtons.append(aiButton)
-        }
-        toolbarButtons += [
+            translateButton,
+            aiButton,
             pinButton,
             copyButton,
             saveButton,
@@ -1312,6 +1310,10 @@ final class CaptureOverlayView: NSView {
     @objc
     private func requestAI() {
         annotationCanvasView.commitActiveTextIfNeeded()
+        guard aiKeyAvailabilityProvider() else {
+            onAIKeyMissingRequested?()
+            return
+        }
         presentAIMenu(relativeTo: aiButton)
     }
 

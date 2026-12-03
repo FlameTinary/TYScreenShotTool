@@ -21,7 +21,7 @@ final class ScrollingCaptureControlPanelContentView: NSView {
     private let cancelButton = ToolbarHoverButton()
     private let ocrButton = ToolbarHoverButton()
     private let translateButton = ToolbarHoverButton()
-    private let aiButton = ToolbarHoverButton()
+    let aiButton = ToolbarHoverButton()
     private let saveButton = ToolbarHoverButton()
     private let copyButton = ToolbarHoverButton()
 
@@ -31,8 +31,11 @@ final class ScrollingCaptureControlPanelContentView: NSView {
     var onOCR: (() -> Void)?
     var onTranslate: (() -> Void)?
     var onAISelected: ((AIAnalysisMode) -> Void)?
+    var onAIKeyMissing: (() -> Void)?
     var onSave: (() -> Void)?
     var onCopy: (() -> Void)?
+
+    var aiKeyAvailabilityProvider: () -> Bool = { AppSettings.hasConfiguredAIAPIKey() }
 
     /// 显示 tooltip 的回调，传递图片文字和按钮的屏幕坐标 frame
     var onTooltipShow: ((String, NSRect) -> Void)?
@@ -83,7 +86,13 @@ private extension ScrollingCaptureControlPanelContentView {
     @objc func handleCancel() { onCancel?() }
     @objc func handleOCR() { onOCR?() }
     @objc func handleTranslate() { onTranslate?() }
-    @objc func handleAI() { presentAIMenu() }
+    @objc func handleAI() {
+        guard aiKeyAvailabilityProvider() else {
+            onAIKeyMissing?()
+            return
+        }
+        presentAIMenu()
+    }
     @objc func handleSave() { onSave?() }
     @objc func handleCopy() { onCopy?() }
 }

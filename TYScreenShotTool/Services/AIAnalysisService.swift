@@ -78,13 +78,14 @@ final class AIAnalysisService {
         }
 
         let apiKey = try resolvedAPIKey()
+        let wireFormat = resolvedWireFormat()
         let prompt = buildPrompt(for: mode, text: normalized)
-        let request = try makeRequest(apiKey: apiKey, prompt: prompt, mode: mode)
+        let request = try makeRequest(apiKey: apiKey, prompt: prompt, mode: mode, wireFormat: wireFormat)
 
         do {
             let (data, response) = try await session.data(for: request)
             try validateHTTPResponse(response, data: data)
-            return try parseAnalysisResult(from: data, mode: mode)
+            return try parseAnalysisResult(from: data, mode: mode, primaryWireFormat: wireFormat)
         } catch let error as AIAnalysisError {
             throw error
         } catch let error as DecodingError {
@@ -103,6 +104,78 @@ final class AIAnalysisService {
     /// - Throws: 分析失败时抛出错误
     func analyzeDeveloperError(text: String) async throws -> AIAnalysisResult {
         try await analyze(text: text, mode: .developerError)
+    }
+
+    /// 根据 Base URL 获取当前可用的模型列表（如 `/v1/models`）。
+    func fetchAvailableModels(baseURL rawBaseURL: String, apiKey: String) async throws -> [String] {
+        let url = try resolvedModelsEndpointURL(from: rawBaseURL)
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedKey.isEmpty == false {
+            request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+        }
+
+        let (data, response) = try await session.data(for: request)
+        try validateHTTPResponse(response, data: data)
+
+        let envelope = try JSONDecoder().decode(ModelsListEnvelope.self, from: data)
+        let rawEntries = envelope.data ?? envelope.models ?? []
+        var seen = Set<String>()
+        var result: [String] = []
+        for entry in rawEntries {
+            let candidate = (entry.id ?? entry.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard candidate.isEmpty == false, seen.insert(candidate).inserted else {
+                continue
+            }
+            result.append(candidate)
+        }
+
+        guard result.isEmpty == false else {
+            throw AIAnalysisError.emptyOutput
+        }
+
+        return result
+    }
+
+    /// 解析 `/models` 接口完整请求 URL。
+    func resolvedModelsEndpointURL(from rawBaseURL: String) throws -> URL {
+        let trimmed = rawBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: trimmed),
+              components.scheme?.isEmpty == false,
+              components.host?.isEmpty == false else {
+            throw AIAnalysisError.requestFailed(AppText.aiBaseURLInvalid)
+        }
+
+        let path = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let lowerPath = path.lowercased()
+
+        if lowerPath == "models" || lowerPath.hasSuffix("/models") {
+            components.path = "/" + path
+        } else if lowerPath == "chat/completions" || lowerPath == "responses" {
+            components.path = "/models"
+        } else if lowerPath.hasSuffix("/chat/completions") {
+            let prefix = String(path.dropLast("/chat/completions".count))
+            components.path = prefix.isEmpty ? "/models" : "/" + prefix + "/models"
+        } else if lowerPath.hasSuffix("/responses") {
+            let prefix = String(path.dropLast("/responses".count))
+            components.path = prefix.isEmpty ? "/models" : "/" + prefix + "/models"
+        } else if path.isEmpty {
+            components.path = "/v1/models"
+        } else if shouldAppendChatCompletionsDirectly(toPath: lowerPath) {
+            components.path = "/" + path + "/models"
+        } else {
+            components.path = "/" + path + "/v1/models"
+        }
+
+        guard let url = components.url else {
+            throw AIAnalysisError.requestFailed(AppText.aiBaseURLInvalid)
+        }
+
+        return url
     }
 
     private func normalizeOCRText(_ text: String) -> String {
@@ -135,8 +208,7 @@ final class AIAnalysisService {
     }
 
     private func resolvedAPIKey() throws -> String {
-        let key = userDefaults.string(forKey: AppSettings.aiAnalysisAPIKeyKey)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let key = AppSettings.configuredAIAPIKey(userDefaults: userDefaults)
 
         guard key.isEmpty == false else {
             throw AIAnalysisError.missingAPIKey
@@ -145,23 +217,60 @@ final class AIAnalysisService {
         return key
     }
 
+    private func resolvedProvider() -> AIProvider {
+        AppSettings.resolvedAIProvider(userDefaults: userDefaults)
+    }
+
+    private func resolvedRawBaseURL() -> String {
+        let configured = userDefaults.string(forKey: AppSettings.aiAnalysisBaseURLKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let configured, configured.isEmpty == false {
+            return configured
+        }
+
+        let providerDefault = resolvedProvider().defaultBaseURL
+        if providerDefault.isEmpty == false {
+            return providerDefault
+        }
+
+        return AppSettings.aiAnalysisBaseURLDefaultValue
+    }
+
+    private func resolvedWireFormat() -> AIAPIWireFormat {
+        let rawBaseURL = resolvedRawBaseURL()
+        if let components = URLComponents(string: rawBaseURL) {
+            let normalizedPath = components.path
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                .lowercased()
+            if normalizedPath == "responses" || normalizedPath.hasSuffix("/responses") {
+                return .openAIResponses
+            }
+            if normalizedPath == "chat/completions" || normalizedPath.hasSuffix("/chat/completions") {
+                return .chatCompletions
+            }
+        }
+
+        return resolvedProvider().wireFormat
+    }
+
     private func resolvedModel() -> String {
         let configured = userDefaults.string(forKey: AppSettings.aiAnalysisModelKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        guard let configured, configured.isEmpty == false else {
-            return AppSettings.aiAnalysisModelDefaultValue
+        if let configured, configured.isEmpty == false {
+            return configured
         }
 
-        return configured
+        let providerDefault = resolvedProvider().defaultModel
+        if providerDefault.isEmpty == false {
+            return providerDefault
+        }
+
+        return AppSettings.aiAnalysisModelDefaultValue
     }
 
-    private func resolvedBaseURL() throws -> URL {
-        let configured = userDefaults.string(forKey: AppSettings.aiAnalysisBaseURLKey)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawValue = (configured?.isEmpty == false)
-            ? configured!
-            : AppSettings.aiAnalysisBaseURLDefaultValue
+    private func resolvedEndpointURL(wireFormat: AIAPIWireFormat) throws -> URL {
+        let rawValue = resolvedRawBaseURL()
 
         guard var components = URLComponents(string: rawValue),
               components.scheme?.isEmpty == false,
@@ -169,17 +278,42 @@ final class AIAnalysisService {
             throw AIAnalysisError.requestFailed(AppText.aiBaseURLInvalid)
         }
 
-        var path = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if path.isEmpty {
-            path = "v1"
+        let path = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        switch wireFormat {
+        case .openAIResponses:
+            if path.lowercased() == "responses" || path.lowercased().hasSuffix("/responses") {
+                components.path = "/" + path
+            } else if path.isEmpty {
+                components.path = "/v1/responses"
+            } else {
+                components.path = "/" + path + "/responses"
+            }
+        case .chatCompletions:
+            let lowerPath = path.lowercased()
+            if lowerPath == "chat/completions" || lowerPath.hasSuffix("/chat/completions") {
+                components.path = "/" + path
+            } else if path.isEmpty {
+                components.path = "/v1/chat/completions"
+            } else if shouldAppendChatCompletionsDirectly(toPath: lowerPath) {
+                components.path = "/" + path + "/chat/completions"
+            } else {
+                components.path = "/" + path + "/v1/chat/completions"
+            }
         }
-        components.path = "/" + path + "/responses"
 
         guard let url = components.url else {
             throw AIAnalysisError.requestFailed(AppText.aiBaseURLInvalid)
         }
 
         return url
+    }
+
+    private func shouldAppendChatCompletionsDirectly(toPath lowerPath: String) -> Bool {
+        let lastSegment = lowerPath.split(separator: "/").last.map(String.init) ?? ""
+        if lastSegment == "openai" {
+            return true
+        }
+        return lastSegment.range(of: #"^v\d+$"#, options: .regularExpression) != nil
     }
 
     private func currentLanguage() -> AppLanguage {
@@ -281,21 +415,41 @@ final class AIAnalysisService {
         definition(for: mode).instructions
     }
 
-    private func makeRequest(apiKey: String, prompt: String, mode: AIAnalysisMode) throws -> URLRequest {
-        let url = try resolvedBaseURL()
+    private func makeRequest(
+        apiKey: String,
+        prompt: String,
+        mode: AIAnalysisMode,
+        wireFormat: AIAPIWireFormat
+    ) throws -> URLRequest {
+        let url = try resolvedEndpointURL(wireFormat: wireFormat)
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
 
-        let body = ResponseRequestBody(
-            model: resolvedModel(),
-            instructions: buildInstructions(for: mode),
-            input: prompt,
-            store: false
-        )
-        request.httpBody = try JSONEncoder().encode(body)
+        let model = resolvedModel()
+        let instructions = buildInstructions(for: mode)
+
+        switch wireFormat {
+        case .openAIResponses:
+            let body = ResponseRequestBody(
+                model: model,
+                instructions: instructions,
+                input: prompt,
+                store: false
+            )
+            request.httpBody = try JSONEncoder().encode(body)
+        case .chatCompletions:
+            let body = ChatCompletionsRequestBody(
+                model: model,
+                messages: [
+                    ChatMessage(role: "system", content: instructions),
+                    ChatMessage(role: "user", content: prompt),
+                ]
+            )
+            request.httpBody = try JSONEncoder().encode(body)
+        }
 
         return request
     }
@@ -414,15 +568,12 @@ final class AIAnalysisService {
         }
     }
 
-    private func parseAnalysisResult(from data: Data, mode: AIAnalysisMode) throws -> AIAnalysisResult {
-        let envelope = try JSONDecoder().decode(ResponseEnvelope.self, from: data)
-
-        let text = envelope.output
-            .filter { $0.type == "message" }
-            .flatMap { $0.content ?? [] }
-            .filter { $0.type == "output_text" }
-            .compactMap(\.text)
-            .joined(separator: "\n")
+    private func parseAnalysisResult(
+        from data: Data,
+        mode: AIAnalysisMode,
+        primaryWireFormat: AIAPIWireFormat
+    ) throws -> AIAnalysisResult {
+        let text = try extractOutputText(from: data, primaryWireFormat: primaryWireFormat)
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard text.isEmpty == false else {
@@ -437,6 +588,46 @@ final class AIAnalysisService {
         default:
             return try parseStructuredSections(from: text, mode: mode)
         }
+    }
+
+    private func extractOutputText(from data: Data, primaryWireFormat: AIAPIWireFormat) throws -> String {
+        switch primaryWireFormat {
+        case .openAIResponses:
+            do {
+                return try decodeResponsesOutputText(from: data)
+            } catch let primaryError {
+                if let fallback = try? decodeChatCompletionsOutputText(from: data) {
+                    return fallback
+                }
+                throw primaryError
+            }
+        case .chatCompletions:
+            do {
+                return try decodeChatCompletionsOutputText(from: data)
+            } catch let primaryError {
+                if let fallback = try? decodeResponsesOutputText(from: data) {
+                    return fallback
+                }
+                throw primaryError
+            }
+        }
+    }
+
+    private func decodeResponsesOutputText(from data: Data) throws -> String {
+        let envelope = try JSONDecoder().decode(ResponseEnvelope.self, from: data)
+        return envelope.output
+            .filter { $0.type == "message" }
+            .flatMap { $0.content ?? [] }
+            .filter { $0.type == "output_text" }
+            .compactMap(\.text)
+            .joined(separator: "\n")
+    }
+
+    private func decodeChatCompletionsOutputText(from data: Data) throws -> String {
+        let envelope = try JSONDecoder().decode(ChatCompletionsEnvelope.self, from: data)
+        return envelope.choices
+            .compactMap { $0.message?.content?.extractedText }
+            .joined(separator: "\n")
     }
 
     private func parseTranslationResult(from text: String, mode: AIAnalysisMode) throws -> AIAnalysisResult {
@@ -718,6 +909,16 @@ private extension AIAnalysisService {
         let store: Bool
     }
 
+    struct ChatCompletionsRequestBody: Encodable {
+        let model: String
+        let messages: [ChatMessage]
+    }
+
+    struct ChatMessage: Encodable {
+        let role: String
+        let content: String
+    }
+
     struct ResponseEnvelope: Decodable {
         let output: [OutputItem]
     }
@@ -730,6 +931,70 @@ private extension AIAnalysisService {
     struct OutputContent: Decodable {
         let type: String
         let text: String?
+    }
+
+    struct ChatCompletionsEnvelope: Decodable {
+        let choices: [ChatChoice]
+    }
+
+    struct ChatChoice: Decodable {
+        let message: ChatChoiceMessage?
+    }
+
+    struct ChatChoiceMessage: Decodable {
+        let content: ChatMessageContent?
+    }
+
+    enum ChatMessageContent: Decodable {
+        case text(String)
+        case parts([ChatContentPart])
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if let plain = try? container.decode(String.self) {
+                self = .text(plain)
+                return
+            }
+            if let parts = try? container.decode([ChatContentPart].self) {
+                self = .parts(parts)
+                return
+            }
+            throw DecodingError.typeMismatch(
+                ChatMessageContent.self,
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "Expected String or [ChatContentPart] for message content"
+                )
+            )
+        }
+
+        var extractedText: String? {
+            switch self {
+            case let .text(plain):
+                return plain
+            case let .parts(parts):
+                let joined = parts
+                    .filter { $0.type == nil || $0.type == "text" || $0.type == "output_text" }
+                    .compactMap(\.text)
+                    .joined(separator: "\n")
+                return joined.isEmpty ? nil : joined
+            }
+        }
+    }
+
+    struct ChatContentPart: Decodable {
+        let type: String?
+        let text: String?
+    }
+
+    struct ModelsListEnvelope: Decodable {
+        let data: [ModelEntry]?
+        let models: [ModelEntry]?
+    }
+
+    struct ModelEntry: Decodable {
+        let id: String?
+        let name: String?
     }
 }
 

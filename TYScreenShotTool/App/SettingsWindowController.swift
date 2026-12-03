@@ -12,10 +12,10 @@ final class SettingsWindowController: NSWindowController {
     init(contentViewController: NSViewController) {
         let window = NSWindow(contentViewController: contentViewController)
         window.title = AppLocalization.text("window.settings.title")
-        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 460, height: 360)
-        window.setContentSize(NSSize(width: 520, height: 580))
+        window.minSize = NSSize(width: 480, height: 460)
+        window.setContentSize(NSSize(width: 540, height: 680))
         window.center()
         AppThemeCoordinator.shared.applyCurrentAppearance(to: window)
         super.init(window: window)

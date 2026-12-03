@@ -87,6 +87,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 annotations: annotations
             )
         }
+        overlayService.onAIKeyMissingRequested = {
+            sessionService.handleMissingAIKeyForNormalCapture()
+        }
         overlayService.onPinRequested = { style, annotations in
             sessionService.pinPendingCapture(style: style, annotations: annotations)
         }
@@ -107,6 +110,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         scrollingCapturePanelService.onAIRequested = { mode in
             sessionService.analyzeScrollingCaptureResult(mode: mode)
+        }
+        scrollingCapturePanelService.onAIKeyMissingRequested = {
+            sessionService.handleMissingAIKeyForScrollingCapture()
         }
         scrollingCapturePanelService.onSaveRequested = {
             sessionService.saveScrollingCaptureResult()

@@ -33,6 +33,8 @@ final class CaptureOverlayService {
     var onTranslateRequested: ((CapturePreviewStyle, [CaptureAnnotation]) -> Void)?
     /// 请求 AI 分析时的回调
     var onAIRequested: ((AIAnalysisMode, CapturePreviewStyle, [CaptureAnnotation]) -> Void)?
+    /// 点击 AI 按钮但尚未绑定 API Key 时的回调
+    var onAIKeyMissingRequested: (() -> Void)?
     /// 请求固定截图时的回调
     var onPinRequested: ((CapturePreviewStyle, [CaptureAnnotation]) -> Void)?
     /// 请求进入长截图模式时的回调
@@ -133,6 +135,9 @@ final class CaptureOverlayService {
             }
             overlayView.onAIRequested = { [weak self] mode, style, annotations in
                 self?.onAIRequested?(mode, style, annotations)
+            }
+            overlayView.onAIKeyMissingRequested = { [weak self] in
+                self?.onAIKeyMissingRequested?()
             }
             overlayView.onPinRequested = { [weak self] in
                 self?.onPinRequested?($0, $1)
