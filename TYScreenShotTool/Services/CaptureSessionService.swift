@@ -257,18 +257,18 @@ final class CaptureSessionService {
     func cancelSession() {
         if isInScrollingCaptureMode {
             cancelScrollingCapture()
+            isPreparingSession = false
             return
         }
 
-        guard state == .overlayPresented || state == .dragging || state == .selectionCompleted else {
-            return
-        }
-
+        isPreparingSession = false
         ocrPreviewWindowService.dismiss()
         aiAnalysisPreviewWindowService.dismiss()
         clearPendingCapture()
         overlayService.dismissOverlay()
-        transition(to: .idle)
+        if state != .idle {
+            transition(to: .idle)
+        }
     }
 
     /// 复制待截图到剪贴板
