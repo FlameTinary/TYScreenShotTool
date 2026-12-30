@@ -507,6 +507,16 @@ platform :mac do
     )
   end
 
+  desc "TShot Developer ID 直接分发证书与描述文件（macOS 非 App Store 分发）"
+  lane :tshot_direct do |options|
+    options ||= {}
+    sync_tshot_match(
+      type: "developer_id",
+      readonly: options.fetch(:readonly, true),
+      force: options.fetch(:force, false)
+    )
+  end
+
   desc "注册并同步 TShot 的 Development、AppStore 与 Mac Installer 证书/描述文件到 GitHub match 仓库"
   lane :tshot_sync_profiles do |options|
     options ||= {}
@@ -682,7 +692,11 @@ platform :mac do
       output_name: "#{APP_NAME}_dev",
       export_method: "development",
       export_options: {
-        teamID: team_id
+        teamID: team_id,
+        signingStyle: "manual",
+        provisioningProfiles: {
+          APP_IDENTIFIER => "match Development #{APP_IDENTIFIER} macos"
+        }
       },
       clean: true,
       archive_path: archive_path,

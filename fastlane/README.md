@@ -31,6 +31,14 @@ TShot 开发证书与描述文件（macOS）
 
 TShot App Store 证书、安装包签名证书与描述文件（macOS）
 
+### mac tshot_direct
+
+```sh
+[bundle exec] fastlane mac tshot_direct
+```
+
+TShot Developer ID 直接分发证书与描述文件（macOS 非 App Store 分发）
+
 ### mac tshot_sync_profiles
 
 ```sh

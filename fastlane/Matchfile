@@ -4,7 +4,7 @@ git_branch("master")
 storage_mode("git")
 platform("macos")
 
-type("appstore")
+type("development")
 
 app_identifier([
   "com.sheldon.TShot"
