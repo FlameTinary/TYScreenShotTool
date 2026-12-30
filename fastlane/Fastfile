@@ -1,0 +1,971 @@
+# This file contains the fastlane.tools configuration
+# You can find the documentation at https://docs.fastlane.tools
+
+require "fileutils"
+require "json"
+require "open3"
+require "shellwords"
+require "tmpdir"
+require "xcodeproj"
+require "yaml"
+
+MATCH_GIT_URL = "git@github.com:FlameTinary/my-apple-unified-certs.git"
+MATCH_GIT_BRANCH = "master"
+REPOSITORY_ROOT = File.expand_path("..", __dir__)
+PROJECT = File.join(REPOSITORY_ROOT, "TYScreenShotTool.xcodeproj")
+APP_TARGET = "TYScreenShotTool"
+TEST_SCHEME = "TYScreenShotTool"
+DEBUG_SCHEME = "TYScreenShotTool_Debug"
+RELEASE_SCHEME = "TYScreenShotTool_Release"
+APP_NAME = "TShot"
+DEFAULT_TEAM_ID = "CJ5L2XW65B"
+APP_IDENTIFIERS = [
+  "com.sheldon.TShot"
+].freeze
+APP_IDENTIFIER = APP_IDENTIFIERS.first
+VERSION_SYNC_TARGETS = [
+  "TYScreenShotTool",
+  "TYScreenShotToolTests"
+].freeze
+OUTPUT_ROOT = File.join(REPOSITORY_ROOT, "fastlane/build_output/mac/tshot")
+TEST_OUTPUT_ROOT = File.join(REPOSITORY_ROOT, "fastlane/test_output")
+RELEASE_NOTES_ROOT = File.join(REPOSITORY_ROOT, "fastlane/release_notes")
+METADATA_ROOT = File.join(REPOSITORY_ROOT, "fastlane/metadata")
+SCREENSHOTS_ROOT = File.join(REPOSITORY_ROOT, "fastlane/screenshots")
+STORE_METADATA_CONFIG = File.join(REPOSITORY_ROOT, "fastlane/app_store_metadata.yml")
+APP_RATING_CONFIG = File.join(REPOSITORY_ROOT, "fastlane/rating_config.json")
+DEFAULT_REVIEW_INFORMATION_PATH = File.expand_path("~/.config/tshot/appstoreconnect/review_information.yml")
+
+def truthy?(value)
+  normalized = value.respond_to?(:downcase) ? value.strip.downcase : value
+  [true, "true", "1", "yes"].include?(normalized)
+end
+
+def open_xcode_project
+  UI.user_error!("找不到 Xcode 工程：#{PROJECT}") unless File.exist?(PROJECT)
+  Xcodeproj::Project.open(PROJECT)
+end
+
+def validate_semver!(version)
+  value = version.to_s.strip
+  UI.user_error!("版本号格式不正确：#{version.inspect}（需为 X.Y 或 X.Y.Z）") unless value.match?(/\A\d+\.\d+(?:\.\d+)?\z/)
+  value
+end
+
+def validate_build_number!(build)
+  value = build.to_s.strip
+  UI.user_error!("构建号必须是正整数，实际为 #{build.inspect}") unless value.match?(/\A[1-9]\d*\z/)
+  value.to_i
+end
+
+def compute_bumped_version(current_version, bump_type)
+  normalized = validate_semver!(current_version)
+  parts = normalized.split(".").map(&:to_i)
+  parts << 0 while parts.length < 3
+  major, minor, patch = parts
+
+  case bump_type.to_s.strip.downcase
+  when "patch"
+    "#{major}.#{minor}.#{patch + 1}"
+  when "minor"
+    "#{major}.#{minor + 1}.0"
+  when "major"
+    "#{major + 1}.0.0"
+  else
+    UI.user_error!("bump_type 仅支持 patch、minor 或 major，实际为 #{bump_type.inspect}")
+  end
+end
+
+def verify_generated_info_plist_settings!
+  project = open_xcode_project
+  app_target = project.targets.find { |item| item.name == APP_TARGET }
+  UI.user_error!("Xcode 工程缺少目标 #{APP_TARGET}") unless app_target
+
+  app_target.build_configurations.each do |config|
+    generated = config.build_settings["GENERATE_INFOPLIST_FILE"].to_s.strip
+    unless generated == "YES"
+      UI.user_error!("#{APP_TARGET} 的 #{config.name} 配置必须启用 GENERATE_INFOPLIST_FILE = YES，实际为 #{generated.inspect}")
+    end
+  end
+end
+
+def read_target_version_settings
+  project = open_xcode_project
+  result = {}
+
+  VERSION_SYNC_TARGETS.each do |target_name|
+    target = project.targets.find { |item| item.name == target_name }
+    UI.user_error!("Xcode 工程缺少目标 #{target_name}") unless target
+
+    versions = {}
+    builds = {}
+    target.build_configurations.each do |config|
+      versions[config.name] = config.build_settings["MARKETING_VERSION"].to_s.strip
+      builds[config.name] = config.build_settings["CURRENT_PROJECT_VERSION"].to_s.strip
+    end
+
+    UI.user_error!("目标 #{target_name} 的 MARKETING_VERSION 在不同配置间不一致：#{versions}") if versions.values.uniq.size > 1
+    UI.user_error!("目标 #{target_name} 的 CURRENT_PROJECT_VERSION 在不同配置间不一致：#{builds}") if builds.values.uniq.size > 1
+
+    release_ver = versions["Release"] || versions.values.first
+    release_build = builds["Release"] || builds.values.first
+    result[target_name] = {
+      marketing_version: validate_semver!(release_ver),
+      build_number: validate_build_number!(release_build)
+    }
+  end
+
+  result
+end
+
+def current_marketing_version
+  read_target_version_settings.fetch(APP_TARGET).fetch(:marketing_version)
+end
+
+def current_build_number
+  read_target_version_settings.fetch(APP_TARGET).fetch(:build_number)
+end
+
+def write_project_versions!(marketing_version: nil, build_number: nil)
+  normalized_version = marketing_version.nil? ? nil : validate_semver!(marketing_version)
+  normalized_build = build_number.nil? ? nil : validate_build_number!(build_number)
+  return if normalized_version.nil? && normalized_build.nil?
+
+  verify_generated_info_plist_settings!
+  project = open_xcode_project
+
+  VERSION_SYNC_TARGETS.each do |target_name|
+    target = project.targets.find { |item| item.name == target_name }
+    UI.user_error!("Xcode 工程缺少目标 #{target_name}") unless target
+
+    target.build_configurations.each do |config|
+      config.build_settings["MARKETING_VERSION"] = normalized_version unless normalized_version.nil?
+      config.build_settings["CURRENT_PROJECT_VERSION"] = normalized_build.to_s unless normalized_build.nil?
+    end
+  end
+
+  project.save
+end
+
+def read_plist_value(plist_path, key)
+  UI.user_error!("找不到产物 Info.plist：#{plist_path}") unless File.file?(plist_path)
+  stdout, stderr, status = Open3.capture3("/usr/libexec/PlistBuddy", "-c", "Print :#{key}", plist_path)
+  unless status.success?
+    UI.user_error!("无法读取 #{plist_path} 的 #{key}：#{stderr.strip}")
+  end
+  stdout.strip
+end
+
+def resolve_target_marketing_version(options = {})
+  opts = options || {}
+  explicit = opts[:version].to_s.strip
+  explicit = ENV["VERSION_NUMBER"].to_s.strip if explicit.empty?
+  return validate_semver!(explicit) unless explicit.empty?
+
+  bump = opts[:bump_type].to_s.strip
+  bump = ENV["VERSION_BUMP_TYPE"].to_s.strip if bump.empty?
+  return compute_bumped_version(current_marketing_version, bump) unless bump.empty?
+
+  validate_semver!(current_marketing_version)
+end
+
+private_lane :verify_fastlane_environment do |options|
+  options ||= {}
+  ensure_bundle_exec
+
+  UI.user_error!("找不到 Xcode 工程：#{PROJECT}") unless File.exist?(PROJECT)
+  if options[:requires_match_password] && ENV["MATCH_PASSWORD"].to_s.empty?
+    UI.user_error!("缺少 MATCH_PASSWORD，无法解密 match 证书仓库")
+  end
+
+  team_id = ENV["FASTLANE_TEAM_ID"] || DEFAULT_TEAM_ID
+  UI.user_error!("FASTLANE_TEAM_ID 必须是 10 位 Apple Team ID") unless team_id.match?(/\A[A-Z0-9]{10}\z/)
+
+  UI.message("使用 #{sh('xcodebuild -version').lines.first.strip}，团队 #{team_id}")
+end
+
+private_lane :app_store_connect_api_key_from_environment do
+  key_id = ENV["ASC_KEY_ID"]
+  issuer_id = ENV["ASC_ISSUER_ID"]
+  key_filepath = ENV["ASC_KEY_FILEPATH"]
+
+  UI.user_error!("ASC_KEY_ID 必须是 10 位 App Store Connect Key ID") unless key_id&.match?(/\A[A-Z0-9]{10}\z/)
+  UI.user_error!("ASC_ISSUER_ID 必须是 UUID") unless issuer_id&.match?(/\A[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\z/)
+  UI.user_error!("缺少 ASC_KEY_FILEPATH 指向的 .p8 私钥") unless key_filepath&.end_with?(".p8") && File.file?(key_filepath)
+  UI.user_error!("ASC_KEY_FILEPATH 私钥权限必须限制为所有者可读写") unless (File.stat(key_filepath).mode & 0o077).zero?
+
+  app_store_connect_api_key(
+    key_id: key_id,
+    issuer_id: issuer_id,
+    key_filepath: key_filepath,
+    duration: 1_200,
+    in_house: false
+  )
+end
+
+def with_temp_api_key_json
+  key_id = ENV["ASC_KEY_ID"]
+  issuer_id = ENV["ASC_ISSUER_ID"]
+  key_filepath = ENV["ASC_KEY_FILEPATH"]
+
+  UI.user_error!("ASC_KEY_ID 必须是 10 位 App Store Connect Key ID") unless key_id&.match?(/\A[A-Z0-9]{10}\z/)
+  UI.user_error!("ASC_ISSUER_ID 必须是 UUID") unless issuer_id&.match?(/\A[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\z/)
+  UI.user_error!("缺少 ASC_KEY_FILEPATH 指向的 .p8 私钥") unless key_filepath&.end_with?(".p8") && File.file?(key_filepath)
+  UI.user_error!("ASC_KEY_FILEPATH 私钥权限必须限制为所有者可读写") unless (File.stat(key_filepath).mode & 0o077).zero?
+
+  payload = {
+    key_id: key_id,
+    issuer_id: issuer_id,
+    key: File.read(key_filepath, encoding: "UTF-8"),
+    duration: 1_200,
+    in_house: false
+  }
+
+  Dir.mktmpdir("tshot-asc-key") do |dir|
+    json_path = File.join(dir, "api_key.json")
+    File.open(json_path, File::WRONLY | File::CREAT | File::TRUNC, 0o600) do |file|
+      file.write(JSON.generate(payload))
+    end
+    yield json_path
+  end
+end
+
+private_lane :app_store_connect_app do
+  app_store_connect_api_key_from_environment
+  app = Spaceship::ConnectAPI::App.find(APP_IDENTIFIER)
+  UI.user_error!("App Store Connect 中找不到 #{APP_IDENTIFIER}") unless app
+  app
+end
+
+private_lane :match_keychain_options do
+  keychain_name = ENV["MATCH_KEYCHAIN_NAME"].to_s.strip
+  next {} if keychain_name.empty?
+
+  keychain_password = ENV["MATCH_KEYCHAIN_PASSWORD"].to_s
+  UI.user_error!("MATCH_KEYCHAIN_PASSWORD 不能为空") if keychain_password.empty?
+
+  {
+    keychain_name: keychain_name,
+    keychain_password: keychain_password
+  }
+end
+
+private_lane :sync_tshot_match do |options|
+  options ||= {}
+  verify_fastlane_environment(requires_match_password: true)
+  type = options.fetch(:type)
+  readonly = [true, "true"].include?(options.fetch(:readonly, true))
+  force = [true, "true"].include?(options.fetch(:force, false))
+  team_id = ENV["FASTLANE_TEAM_ID"] || DEFAULT_TEAM_ID
+  keychain_options = match_keychain_options
+
+  match_params = {
+    platform: "macos",
+    type: type,
+    git_url: MATCH_GIT_URL,
+    git_branch: MATCH_GIT_BRANCH,
+    team_id: team_id,
+    readonly: readonly
+  }.merge(keychain_options)
+
+  if type == "mac_installer_distribution"
+    match_params[:skip_provisioning_profiles] = true
+  else
+    match_params[:app_identifier] = APP_IDENTIFIERS
+  end
+
+  unless readonly
+    match_params[:api_key] = app_store_connect_api_key_from_environment
+    match_params[:force] = force if force
+  end
+
+  match(match_params)
+end
+
+private_lane :next_testflight_build_number do |options|
+  options ||= {}
+  local_build = current_build_number
+  if truthy?(options[:local_only]) || truthy?(ENV["SKIP_ASC_BUILD_NUMBER"])
+    next local_build + 1
+  end
+
+  app_store_connect_app
+  uploaded_build = latest_testflight_build_number(
+    api_key: lane_context[SharedValues::APP_STORE_CONNECT_API_KEY],
+    app_identifier: APP_IDENTIFIER,
+    platform: "osx",
+    initial_build_number: 0
+  ).to_i
+  [local_build + 1, uploaded_build + 1].max
+end
+
+private_lane :generate_release_notes do
+  previous_tag = sh("cd #{REPOSITORY_ROOT.shellescape} && git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true").strip
+  if previous_tag.empty?
+    notes = ["- TShot macOS 原生截图工具，支持选区/窗口截图、标注、马赛克、长截图、本地 OCR 与系统本地翻译。"]
+  else
+    subjects = sh("cd #{REPOSITORY_ROOT.shellescape} && git log --no-merges --pretty=format:%s #{previous_tag.shellescape}..HEAD").lines.map(&:strip)
+    notes = subjects.filter_map do |subject|
+      next if subject.match?(/^(docs|chore)(\([^)]*\))?:/)
+      next unless subject.match?(/^(feat|fix|perf)(\([^)]*\))?:/)
+      "- #{subject.sub(/^(feat|fix|perf)(\([^)]*\))?:\s*/, "")}"
+    end
+    notes = ["- 优化截图稳定性与体验"] if notes.empty?
+  end
+
+  FileUtils.mkdir_p(RELEASE_NOTES_ROOT)
+  path = File.join(RELEASE_NOTES_ROOT, "zh-Hans.txt")
+  File.write(path, notes.join("\n") + "\n")
+  UI.success("发布说明输出到 #{path}")
+  path
+end
+
+private_lane :verify_mac_appstore_artifacts do |options|
+  options ||= {}
+  pkg_path = options.fetch(:pkg_path)
+  archive_path = options.fetch(:archive_path)
+  expected_version = options[:expected_version]
+  expected_build = options[:expected_build]
+
+  UI.user_error!("PKG 产物不存在：#{pkg_path}") unless File.file?(pkg_path)
+  UI.user_error!("Archive 产物不存在：#{archive_path}") unless File.directory?(archive_path)
+
+  dsyms = Dir.glob(File.join(archive_path, "dSYMs", "*.dSYM"))
+  unless dsyms.any? { |path| path.end_with?("#{APP_NAME}.app.dSYM") }
+    UI.user_error!("Archive 未包含 #{APP_NAME}.app.dSYM")
+  end
+
+  app_plist = File.join(archive_path, "Products/Applications/#{APP_NAME}.app/Contents/Info.plist")
+  app_ver = read_plist_value(app_plist, "CFBundleShortVersionString")
+  app_build = read_plist_value(app_plist, "CFBundleVersion")
+
+  if expected_version && app_ver != expected_version.to_s
+    UI.user_error!("Archive 版本号不匹配：期望 #{expected_version}，实际 #{app_ver}")
+  end
+  if expected_build && app_build != expected_build.to_s
+    UI.user_error!("Archive 构建号不匹配：期望 #{expected_build}，实际 #{app_build}")
+  end
+
+  stdout, stderr, status = Open3.capture3("pkgutil", "--check-signature", pkg_path)
+  unless status.success?
+    UI.user_error!("PKG 签名校验失败：#{[stdout, stderr].join("\n").strip}")
+  end
+
+  UI.success("PKG 签名与 Archive 校验通过：#{APP_NAME} v#{app_ver} (build #{app_build})")
+end
+
+private_lane :store_metadata_config do
+  UI.user_error!("缺少商店级元数据配置：#{STORE_METADATA_CONFIG}") unless File.file?(STORE_METADATA_CONFIG)
+  config = YAML.safe_load(File.read(STORE_METADATA_CONFIG, encoding: "UTF-8"), symbolize_names: true) || {}
+  required = %i[primary_category price_tier]
+  missing = required.reject { |key| config.key?(key) && !config[key].to_s.strip.empty? }
+  UI.user_error!("商店级元数据缺少：#{missing.join(", ")}") unless missing.empty?
+  UI.user_error!("price_tier 必须是非负整数") unless config[:price_tier].to_s.match?(/\A\d+\z/)
+  config
+rescue Psych::Exception => error
+  UI.user_error!("无法解析商店级元数据 YAML：#{error.message}")
+end
+
+private_lane :app_rating_config do
+  UI.user_error!("缺少年龄分级配置：#{APP_RATING_CONFIG}") unless File.file?(APP_RATING_CONFIG)
+  config = JSON.parse(File.read(APP_RATING_CONFIG, encoding: "UTF-8"))
+  UI.user_error!("年龄分级配置必须是 JSON 对象") unless config.is_a?(Hash)
+  UI.user_error!("年龄分级配置不能为空") if config.empty?
+  config
+rescue JSON::ParserError => error
+  UI.user_error!("无法解析年龄分级 JSON：#{error.message}")
+end
+
+private_lane :review_information do
+  path = ENV["ASC_REVIEW_INFO_FILEPATH"].to_s.strip
+  path = DEFAULT_REVIEW_INFORMATION_PATH if path.empty?
+  unless File.file?(path)
+    UI.user_error!("缺少 App Review 联系信息：#{path}\n请复制 fastlane/review_information.example.yml 到该路径并填写真实信息")
+  end
+
+  info = YAML.safe_load(File.read(path, encoding: "UTF-8"), symbolize_names: true) || {}
+  required = %i[first_name last_name phone_number email_address notes]
+  missing = required.reject { |key| info.key?(key) && !info[key].to_s.strip.empty? }
+  UI.user_error!("App Review 联系信息缺少：#{missing.join(", ")}") unless missing.empty?
+  UI.user_error!("App Review email_address 格式不正确") unless info[:email_address].to_s.match?(/\A[^\s@]+@[^\s@]+\.[^\s@]+\z/)
+  info
+rescue Psych::Exception => error
+  UI.user_error!("无法解析 App Review 联系信息 YAML：#{error.message}")
+end
+
+private_lane :optional_review_information do
+  path = ENV["ASC_REVIEW_INFO_FILEPATH"].to_s.strip
+  path = DEFAULT_REVIEW_INFORMATION_PATH if path.empty?
+  unless File.file?(path)
+    UI.important("未找到 App Review 联系信息（#{path}），本次跳过上传审核联系人；提交审核前请补齐该文件")
+    next nil
+  end
+
+  review_information
+end
+
+private_lane :required_store_metadata_options do
+  config = store_metadata_config
+  options = {
+    primary_category: config[:primary_category],
+    app_rating_config_path: APP_RATING_CONFIG,
+    app_review_information: review_information
+  }
+  secondary = config[:secondary_category].to_s.strip
+  options[:secondary_category] = secondary unless secondary.empty?
+  options
+end
+
+private_lane :validate_store_metadata do
+  UI.user_error!("缺少元数据目录：#{METADATA_ROOT}（可先运行 bundle exec fastlane mac metadata_download）") unless File.directory?(METADATA_ROOT)
+
+  locale_dirs = Dir.children(METADATA_ROOT).sort.select do |entry|
+    next false if entry.start_with?(".") || entry == "review_information"
+    File.directory?(File.join(METADATA_ROOT, entry))
+  end
+  UI.user_error!("fastlane/metadata 下未找到任何语种目录（可先运行 bundle exec fastlane mac metadata_download）") if locale_dirs.empty?
+
+  required_fields = %w[name description keywords support_url]
+  optional_fields = %w[subtitle promotional_text marketing_url privacy_url copyright release_notes]
+  limits = {
+    "name" => 30,
+    "subtitle" => 30,
+    "promotional_text" => 170,
+    "keywords" => 100,
+    "description" => 4000
+  }
+
+  app_level_copyright = File.join(METADATA_ROOT, "copyright.txt")
+  has_app_level_copyright = File.file?(app_level_copyright) && !File.read(app_level_copyright, encoding: "UTF-8").strip.empty?
+
+  locale_dirs.each do |locale|
+    locale_dir = File.join(METADATA_ROOT, locale)
+
+    required_fields.each do |field|
+      path = File.join(locale_dir, "#{field}.txt")
+      UI.user_error!("缺少 #{locale}/#{field}.txt") unless File.file?(path)
+      value = File.read(path, encoding: "UTF-8").strip
+      UI.user_error!("#{locale}/#{field}.txt 不能为空") if value.empty?
+      if field.end_with?("_url")
+        UI.user_error!("#{locale}/#{field}.txt 必须使用 HTTPS") unless value.match?(%r{\Ahttps://\S+\z})
+      end
+      if (max_length = limits[field])
+        UI.user_error!("#{locale}/#{field}.txt 超出 #{max_length} 字符限制（当前 #{value.length}）") if value.length > max_length
+      end
+    end
+
+    optional_fields.each do |field|
+      path = File.join(locale_dir, "#{field}.txt")
+      next unless File.file?(path)
+      value = File.read(path, encoding: "UTF-8").strip
+      next if value.empty?
+      if field.end_with?("_url")
+        UI.user_error!("#{locale}/#{field}.txt 必须使用 HTTPS") unless value.match?(%r{\Ahttps://\S+\z})
+      end
+      if (max_length = limits[field])
+        UI.user_error!("#{locale}/#{field}.txt 超出 #{max_length} 字符限制（当前 #{value.length}）") if value.length > max_length
+      end
+    end
+
+    locale_copyright = File.join(locale_dir, "copyright.txt")
+    has_locale_copyright = File.file?(locale_copyright) && !File.read(locale_copyright, encoding: "UTF-8").strip.empty?
+    unless has_app_level_copyright || has_locale_copyright
+      UI.user_error!("缺少 copyright.txt（请在 #{locale}/copyright.txt 或 fastlane/metadata/copyright.txt 中填写）")
+    end
+  end
+
+  UI.success("#{locale_dirs.size} 语种商店元数据校验通过（#{locale_dirs.join(', ')}）")
+end
+
+default_platform(:mac)
+
+platform :mac do
+  desc "TShot 开发证书与描述文件（macOS）"
+  lane :tshot_dev do |options|
+    options ||= {}
+    sync_tshot_match(
+      type: "development",
+      readonly: options.fetch(:readonly, true),
+      force: options.fetch(:force, false)
+    )
+  end
+
+  desc "TShot App Store 证书、安装包签名证书与描述文件（macOS）"
+  lane :tshot_appstore do |options|
+    options ||= {}
+    readonly = options.fetch(:readonly, true)
+    force = options.fetch(:force, false)
+    sync_tshot_match(
+      type: "appstore",
+      readonly: readonly,
+      force: force
+    )
+    sync_tshot_match(
+      type: "mac_installer_distribution",
+      readonly: readonly,
+      force: force
+    )
+  end
+
+  desc "注册并同步 TShot 的 Development、AppStore 与 Mac Installer 证书/描述文件到 GitHub match 仓库"
+  lane :tshot_sync_profiles do |options|
+    options ||= {}
+    force = options.fetch(:force, false)
+    tshot_dev(readonly: false, force: force)
+    tshot_appstore(readonly: false, force: force)
+  end
+
+  desc "TShot: 查看并校验主 App 与测试目标版本号与构建号一致性"
+  lane :version_info do
+    verify_fastlane_environment
+    verify_generated_info_plist_settings!
+    settings = read_target_version_settings
+
+    settings.each do |target_name, info|
+      UI.message("  • #{target_name}: v#{info[:marketing_version]} (build #{info[:build_number]})")
+    end
+
+    unique_versions = settings.values.map { |item| item[:marketing_version] }.uniq
+    unique_builds = settings.values.map { |item| item[:build_number] }.uniq
+    UI.user_error!("各 Target 的 MARKETING_VERSION 不一致：#{settings}") if unique_versions.size > 1
+    UI.user_error!("各 Target 的 CURRENT_PROJECT_VERSION 不一致：#{settings}") if unique_builds.size > 1
+
+    UI.success("当前版本：v#{unique_versions.first} (build #{unique_builds.first})，所有 Target 与 GENERATE_INFOPLIST_FILE 校验通过")
+  end
+
+  desc "TShot: 统一更新主 App 与测试目标版本号与构建号（支持 version:/bump_type:/build_number:/bump_build:/reset_build:/dry_run:）"
+  lane :bump_version do |options|
+    options ||= {}
+    verify_fastlane_environment
+    verify_generated_info_plist_settings!
+
+    current_version = current_marketing_version
+    current_build = current_build_number
+
+    explicit_version = options[:version].to_s.strip
+    explicit_bump = options[:bump_type].to_s.strip
+    explicit_build = options[:build_number].to_s.strip
+    bump_build_flag = truthy?(options[:bump_build])
+    reset_build_flag = truthy?(options[:reset_build])
+    has_build_arg = !explicit_build.empty? || bump_build_flag || reset_build_flag
+
+    target_version =
+      if !explicit_version.empty?
+        validate_semver!(explicit_version)
+      elsif !explicit_bump.empty?
+        compute_bumped_version(current_version, explicit_bump)
+      elsif !has_build_arg
+        compute_bumped_version(current_version, "patch")
+      else
+        current_version
+      end
+
+    target_build =
+      if reset_build_flag
+        1
+      elsif !explicit_build.empty?
+        validate_build_number!(explicit_build)
+      elsif bump_build_flag
+        current_build + 1
+      else
+        current_build
+      end
+
+    summary = "v#{current_version} (build #{current_build}) -> v#{target_version} (build #{target_build})"
+    if truthy?(options[:dry_run])
+      UI.important("dry-run：计划更新 #{VERSION_SYNC_TARGETS.join(', ')} 为 #{summary}；未写入工程")
+      next
+    end
+
+    write_project_versions!(marketing_version: target_version, build_number: target_build)
+    UI.success("已同步更新 #{VERSION_SYNC_TARGETS.join(', ')}：#{summary}")
+  end
+
+  desc "TShot: 运行 macOS 单元测试并输出 JUnit、日志与 xcresult"
+  lane :test do
+    verify_fastlane_environment
+
+    FileUtils.rm_rf(TEST_OUTPUT_ROOT)
+    FileUtils.mkdir_p(File.join(TEST_OUTPUT_ROOT, "logs"))
+
+    run_tests(
+      project: PROJECT,
+      scheme: TEST_SCHEME,
+      destination: "platform=macOS",
+      derived_data_path: File.join(REPOSITORY_ROOT, "DerivedDataTests"),
+      clean: false,
+      output_directory: TEST_OUTPUT_ROOT,
+      output_types: "junit",
+      output_files: "TYScreenShotToolTests.xml",
+      buildlog_path: File.join(TEST_OUTPUT_ROOT, "logs"),
+      result_bundle: true,
+      result_bundle_path: File.join(TEST_OUTPUT_ROOT, "TYScreenShotToolTests.xcresult"),
+      xcargs: "CODE_SIGNING_ALLOWED=NO"
+    )
+
+    UI.success("测试报告输出到 #{TEST_OUTPUT_ROOT}")
+  end
+
+  desc "TShot: 验证 App Store Connect API 只读访问权限并确认可访问 #{APP_IDENTIFIER}"
+  lane :asc_verify do
+    verify_fastlane_environment
+    app = app_store_connect_app
+    accessible_apps = Spaceship::ConnectAPI::App.all
+    UI.success("App Store Connect 只读授权验证成功：已定位 #{app.name} (#{app.bundle_id})，共可读取 #{accessible_apps.count} 个应用")
+  end
+
+  desc "TShot: 读取下一可用构建号（不修改工程，支持 local_only:true）"
+  lane :next_build_number do |options|
+    options ||= {}
+    verify_fastlane_environment
+    next_build = next_testflight_build_number(options)
+    UI.message("下一可用构建号：#{next_build}")
+    next_build
+  end
+
+  desc "TShot: 从提交历史生成中文发布说明"
+  lane :release_notes do
+    verify_fastlane_environment
+    generate_release_notes
+  end
+
+  desc "TShot: 准备发布；默认 dry-run，CONFIRM_RELEASE_PREPARE=true 才写入版本号、提交并创建 tag"
+  lane :release_prepare do |options|
+    options ||= {}
+    verify_fastlane_environment
+    verify_generated_info_plist_settings!
+
+    target_version = resolve_target_marketing_version(options)
+    explicit_build = options[:build_number].to_s.strip
+    explicit_build = ENV["BUILD_NUMBER"].to_s.strip if explicit_build.empty?
+    next_build = explicit_build.empty? ? next_testflight_build_number(options) : validate_build_number!(explicit_build)
+    notes_path = generate_release_notes
+    release_tag = "v#{target_version}-build.#{next_build}"
+
+    if ENV["CONFIRM_RELEASE_PREPARE"] != "true"
+      UI.important("dry-run：将更新为 v#{target_version} (build #{next_build})，标签 #{release_tag}，发布说明 #{notes_path}；未修改工程或创建 tag")
+      next
+    end
+
+    ensure_git_status_clean(show_uncommitted_changes: true)
+    write_project_versions!(marketing_version: target_version, build_number: next_build)
+    sh("cd #{REPOSITORY_ROOT.shellescape} && git add -- TYScreenShotTool.xcodeproj/project.pbxproj")
+    sh("cd #{REPOSITORY_ROOT.shellescape} && git diff --cached --quiet && exit 1 || true")
+    sh("cd #{REPOSITORY_ROOT.shellescape} && git commit -m 'chore(release): 更新版本 v#{target_version} (build #{next_build})'")
+    add_git_tag(tag: release_tag, message: "发布准备 #{release_tag}")
+    UI.success("已提交版本 v#{target_version} (build #{next_build}) 并创建发布 tag：#{release_tag}")
+  end
+
+  desc "TShot: 导出本地开发版 .app、archive 与 dSYM 到 fastlane/build_output/mac/tshot/dev"
+  lane :tshot_build_dev do
+    verify_fastlane_environment
+    verify_generated_info_plist_settings!
+    tshot_dev
+
+    version = current_marketing_version
+    build_number = current_build_number
+    team_id = ENV["FASTLANE_TEAM_ID"] || DEFAULT_TEAM_ID
+    UI.message("📦 即将构建开发版 v#{version} (build #{build_number})")
+
+    output_dir = File.join(OUTPUT_ROOT, "dev")
+    archive_path = File.join(output_dir, "#{APP_NAME}.xcarchive")
+    result_bundle_path = File.join(output_dir, "#{APP_NAME}.xcresult")
+
+    FileUtils.rm_rf(output_dir)
+    FileUtils.mkdir_p(output_dir)
+
+    build_mac_app(
+      project: PROJECT,
+      scheme: DEBUG_SCHEME,
+      configuration: "Debug",
+      output_directory: output_dir,
+      output_name: "#{APP_NAME}_dev",
+      export_method: "development",
+      export_options: {
+        teamID: team_id
+      },
+      clean: true,
+      archive_path: archive_path,
+      result_bundle: true,
+      result_bundle_path: result_bundle_path
+    )
+
+    UI.success("✅ 开发版输出到 #{output_dir}")
+  end
+
+  desc "TShot: 导出 App Store .pkg、archive 与 dSYM 到 fastlane/build_output/mac/tshot/appstore（不上传，支持 version:/bump_type:/build_number:/auto_build:/write_project:）"
+  lane :tshot_archive_appstore do |options|
+    options ||= {}
+    verify_fastlane_environment
+    verify_generated_info_plist_settings!
+    tshot_appstore
+
+    version = resolve_target_marketing_version(options)
+    explicit_build = options[:build_number].to_s.strip
+    explicit_build = ENV["BUILD_NUMBER"].to_s.strip if explicit_build.empty?
+    build_number =
+      if !explicit_build.empty?
+        validate_build_number!(explicit_build)
+      elsif truthy?(options[:auto_build])
+        next_testflight_build_number(options)
+      else
+        validate_build_number!(current_build_number)
+      end
+
+    if truthy?(options[:write_project])
+      write_project_versions!(marketing_version: version, build_number: build_number)
+    end
+    team_id = ENV["FASTLANE_TEAM_ID"] || DEFAULT_TEAM_ID
+    UI.message("📦 即将归档 v#{version} (build #{build_number})")
+
+    output_dir = File.join(OUTPUT_ROOT, "appstore")
+    archive_path = File.join(output_dir, "#{APP_NAME}.xcarchive")
+    result_bundle_path = File.join(output_dir, "#{APP_NAME}.xcresult")
+
+    FileUtils.rm_rf(output_dir)
+    FileUtils.mkdir_p(output_dir)
+
+    build_mac_app(
+      project: PROJECT,
+      scheme: RELEASE_SCHEME,
+      configuration: "Release",
+      output_directory: output_dir,
+      output_name: APP_NAME,
+      export_method: "app-store",
+      export_options: {
+        teamID: team_id,
+        signingStyle: "manual",
+        provisioningProfiles: {
+          APP_IDENTIFIER => "match AppStore #{APP_IDENTIFIER} macos"
+        }
+      },
+      clean: true,
+      archive_path: archive_path,
+      result_bundle: true,
+      result_bundle_path: result_bundle_path,
+      xcargs: "MARKETING_VERSION=#{version} CURRENT_PROJECT_VERSION=#{build_number}"
+    )
+
+    pkg_path = File.join(output_dir, "#{APP_NAME}.pkg")
+    verify_mac_appstore_artifacts(
+      pkg_path: pkg_path,
+      archive_path: archive_path,
+      expected_version: version,
+      expected_build: build_number
+    )
+    UI.success("✅ App Store PKG 输出到 #{pkg_path}（v#{version} build #{build_number}，本地产物未上传）")
+  end
+
+  desc "TShot: 自动递增 macOS TestFlight 构建号并上传 PKG（仅上传，不分发）"
+  lane :beta do |options|
+    options ||= {}
+    verify_fastlane_environment
+    verify_generated_info_plist_settings!
+
+    version = resolve_target_marketing_version(options)
+    explicit_build = options[:build_number].to_s.strip
+    explicit_build = ENV["BUILD_NUMBER"].to_s.strip if explicit_build.empty?
+    next_build = explicit_build.empty? ? next_testflight_build_number(options) : validate_build_number!(explicit_build)
+    notes_path = generate_release_notes
+
+    tshot_archive_appstore(version: version, build_number: next_build.to_s)
+    pkg_path = File.join(OUTPUT_ROOT, "appstore", "#{APP_NAME}.pkg")
+
+    app_store_connect_api_key_from_environment
+    upload_to_testflight(
+      pkg: pkg_path,
+      platform: "osx",
+      api_key: lane_context[SharedValues::APP_STORE_CONNECT_API_KEY],
+      app_identifier: APP_IDENTIFIER,
+      changelog: File.read(notes_path),
+      skip_submission: true,
+      distribute_external: false,
+      notify_external_testers: false,
+      skip_waiting_for_build_processing: false,
+      wait_processing_timeout_duration: 600
+    )
+
+    UI.success("macOS TestFlight 上传已提交：#{APP_NAME} v#{version} build #{next_build}（未分发）")
+  end
+
+  desc "TShot: 从 App Store Connect 下载现有元数据（传 screenshots:true 可同时下载截图）"
+  lane :metadata_download do |options|
+    options ||= {}
+    verify_fastlane_environment
+    FileUtils.mkdir_p(METADATA_ROOT)
+
+    with_temp_api_key_json do |api_key_path|
+      sh(
+        "bundle", "exec", "fastlane", "deliver", "download_metadata",
+        "--app_identifier", APP_IDENTIFIER,
+        "--platform", "osx",
+        "--metadata_path", METADATA_ROOT,
+        "--api_key_path", api_key_path,
+        "--force"
+      )
+
+      if truthy?(options[:screenshots])
+        FileUtils.mkdir_p(SCREENSHOTS_ROOT)
+        sh(
+          "bundle", "exec", "fastlane", "deliver", "download_screenshots",
+          "--app_identifier", APP_IDENTIFIER,
+          "--platform", "osx",
+          "--screenshots_path", SCREENSHOTS_ROOT,
+          "--api_key_path", api_key_path,
+          "--force"
+        )
+      end
+    end
+
+    UI.success("元数据下载完成：#{METADATA_ROOT}")
+  end
+
+  desc "TShot: 校验本地商店元数据、HTTPS 链接、分类与年龄分级"
+  lane :metadata_validate do
+    verify_fastlane_environment
+    validate_store_metadata
+    store_metadata_config
+    app_rating_config
+    optional_review_information
+  end
+
+  desc "TShot: 仅上传商店元数据、分类与年龄分级到 App Store Connect（不上传二进制、不提交审核）"
+  lane :metadata_upload do |options|
+    options ||= {}
+    verify_fastlane_environment
+    validate_store_metadata
+    config = store_metadata_config
+    app_rating_config
+    api_key = app_store_connect_api_key_from_environment
+    target_version = resolve_target_marketing_version(options)
+    review_info = optional_review_information
+
+    deliver_options = {
+      platform: "osx",
+      app_identifier: APP_IDENTIFIER,
+      api_key: api_key,
+      app_version: target_version,
+      metadata_path: METADATA_ROOT,
+      primary_category: config[:primary_category],
+      app_rating_config_path: APP_RATING_CONFIG,
+      skip_binary_upload: true,
+      skip_screenshots: true,
+      submit_for_review: false,
+      automatic_release: false,
+      run_precheck_before_submit: false,
+      force: true
+    }
+    secondary = config[:secondary_category].to_s.strip
+    deliver_options[:secondary_category] = secondary unless secondary.empty?
+    deliver_options[:app_review_information] = review_info if review_info
+
+    deliver(deliver_options)
+    UI.success("商店元数据已上传至 App Store Connect（v#{target_version}，未上传二进制、未提交审核）")
+  end
+
+  desc "TShot: 上传商店元数据与截图到 App Store Connect（不上传 PKG、不提交审核）"
+  lane :metadata_and_screenshots_upload do |options|
+    options ||= {}
+    verify_fastlane_environment
+    validate_store_metadata
+    config = store_metadata_config
+    app_rating_config
+    api_key = app_store_connect_api_key_from_environment
+    target_version = resolve_target_marketing_version(options)
+    review_info = optional_review_information
+
+    deliver_options = {
+      platform: "osx",
+      app_identifier: APP_IDENTIFIER,
+      api_key: api_key,
+      app_version: target_version,
+      metadata_path: METADATA_ROOT,
+      screenshots_path: SCREENSHOTS_ROOT,
+      primary_category: config[:primary_category],
+      app_rating_config_path: APP_RATING_CONFIG,
+      skip_binary_upload: true,
+      skip_screenshots: false,
+      submit_for_review: false,
+      automatic_release: false,
+      run_precheck_before_submit: false,
+      force: true
+    }
+    secondary = config[:secondary_category].to_s.strip
+    deliver_options[:secondary_category] = secondary unless secondary.empty?
+    deliver_options[:app_review_information] = review_info if review_info
+
+    deliver(deliver_options)
+    UI.success("商店元数据和截图已上传至 App Store Connect（v#{target_version}，未上传 PKG、未提交审核）")
+  end
+
+  desc "TShot: 执行 App Store 元数据与审核配置预检查（不上传、不提交审核）"
+  lane :precheck do
+    verify_fastlane_environment
+    validate_store_metadata
+    store_metadata_config
+    app_rating_config
+    review_information
+    app_store_connect_api_key_from_environment
+
+    check_app_store_metadata(
+      api_key: lane_context[SharedValues::APP_STORE_CONNECT_API_KEY],
+      app_identifier: APP_IDENTIFIER,
+      platform: "osx",
+      team_id: ENV["FASTLANE_TEAM_ID"] || DEFAULT_TEAM_ID,
+      default_rule_level: :warn,
+      include_in_app_purchases: false
+    )
+  end
+
+  desc "TShot: 执行发布 tag 校验、测试、归档并在 CONFIRM_RELEASE=true 时提交 App Store 审核"
+  lane :release do
+    verify_fastlane_environment
+    verify_generated_info_plist_settings!
+
+    version = current_marketing_version
+    current_tag = sh("cd #{REPOSITORY_ROOT.shellescape} && git describe --tags --exact-match HEAD 2>/dev/null || true").strip
+    tag_match = current_tag.match(/\Av#{Regexp.escape(version)}-build\.(\d+)\z/)
+    if tag_match
+      build_number = tag_match[1]
+      UI.success("发布 tag 校验通过：#{current_tag}（build #{build_number}）")
+    elsif ENV["CONFIRM_RELEASE"] == "true"
+      UI.user_error!("当前提交必须精确匹配发布 tag v#{version}-build.<N>；实际为 #{current_tag.empty? ? '(无 tag)' : current_tag}")
+    else
+      build_number = current_build_number
+      UI.important("dry-run：当前提交未匹配发布 tag v#{version}-build.<N>；实际为 #{current_tag.empty? ? '(无 tag)' : current_tag}")
+    end
+
+    generate_release_notes
+    test
+    tshot_archive_appstore(version: version, build_number: build_number.to_s)
+
+    unless ENV["CONFIRM_RELEASE"] == "true"
+      UI.important("dry-run：已完成 tag、测试和 App Store 归档校验；未上传 PKG、未提交审核")
+      next
+    end
+
+    pkg_path = File.join(OUTPUT_ROOT, "appstore", "#{APP_NAME}.pkg")
+    app_store_connect_api_key_from_environment
+    required_options = required_store_metadata_options
+
+    deliver_options = {
+      platform: "osx",
+      app_identifier: APP_IDENTIFIER,
+      api_key: lane_context[SharedValues::APP_STORE_CONNECT_API_KEY],
+      pkg: pkg_path,
+      primary_category: required_options[:primary_category],
+      app_rating_config_path: required_options[:app_rating_config_path],
+      app_review_information: required_options[:app_review_information],
+      submit_for_review: true,
+      automatic_release: false,
+      run_precheck_before_submit: false,
+      force: true
+    }
+    deliver_options[:secondary_category] = required_options[:secondary_category] if required_options[:secondary_category]
+    deliver_options[:metadata_path] = METADATA_ROOT if File.directory?(METADATA_ROOT)
+    deliver_options[:screenshots_path] = SCREENSHOTS_ROOT if File.directory?(SCREENSHOTS_ROOT)
+
+    deliver(deliver_options)
+    UI.success("上架提交已完成：#{APP_NAME} v#{version} build #{build_number}；审核通过后需人工发布")
+  end
+end

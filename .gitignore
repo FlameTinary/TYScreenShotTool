@@ -24,3 +24,26 @@ tmp/
 
 # AI workflow local artifacts
 .superpowers/
+
+# Env & secrets
+.env
+fastlane/.env
+
+# Ruby / Bundler
+vendor/
+.bundle/
+
+# Fastlane outputs & local certs cache
+fastlane/build_output/
+fastlane/test_output/
+fastlane/release_notes/
+fastlane/screenshots/
+fastlane/review_information.yml
+fastlane/metadata/review_information/
+fastlane/report.xml
+fastlane/certs/
+*.pkg
+*.xcarchive
+*.dSYM
+*.dSYM.zip
+

@@ -1,0 +1,10 @@
+# 复制到 ~/.config/tshot/appstoreconnect/review_information.yml 后填写。
+# 该文件包含审核联系人信息，不要提交到 Git。
+first_name: ""
+last_name: ""
+phone_number: ""
+email_address: ""
+# TShot 无需登录；如未来需要测试账号，再填写以下两项。
+demo_user: ""
+demo_password: ""
+notes: "TShot 是一款菜单栏常驻的 macOS 原生截图工具，无需登录即可使用。启动后可在顶部菜单栏看到 TShot 图标，使用全局快捷键（默认 ⌘⇧2）即可唤起截图。首次截图需要用户授予“屏幕录制”权限，未授权时会弹出提示并引导前往系统设置。核心功能：1）悬停窗口选择或自由框选截图并冻结当前屏幕；2）截图后进入编辑态，支持微调选区、圆角与阴影样式，以及矩形、圆形、直线、箭头、画笔、文字、马赛克标注；3）支持复制、保存到用户授权的目录（沙盒 user-selected read-write）、Pin 悬浮窗口与滚动长截图；4）支持本地 Vision OCR 文字识别与基于 Apple Translation 框架的系统本地翻译（纯本地处理，不联网）；5）提供可选的自定义 AI 配置入口，仅在用户主动绑定自有第三方 API Key 并点击 AI 分析时发起网络请求。"

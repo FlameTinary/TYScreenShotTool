@@ -1,0 +1,12 @@
+git_url("git@github.com:FlameTinary/my-apple-unified-certs.git")
+git_branch("master")
+
+storage_mode("git")
+platform("macos")
+
+type("appstore")
+
+app_identifier([
+  "com.sheldon.TShot"
+])
+team_id("CJ5L2XW65B")
